@@ -1,5 +1,7 @@
 # MarketingRSI 技术方案
 
+> 本文保留原始实施规格，部分模型名称和“待实施”表述反映交接时状态。当前默认模型为 Ollama `gemma4:26b`；已实现范围与实测结果见[实现状态](implementation-status.md)和[本机 Gemma 记录](gemma4-local.md)。
+
 **新品上市 VOC 诊断 Agent、推理期技能迭代与营销 LoRA** · 2026-12-08 · 跨电脑实施版
 
 - 需求见 [PRD.md](PRD.md)。另一台电脑的启动与验收见 [handoff.md](handoff.md)。企业落地差距见 [enterprise-readiness.md](enterprise-readiness.md)。

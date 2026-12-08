@@ -1,5 +1,7 @@
 # MarketingRSI 跨电脑接手说明（含营销 LoRA）
 
+> 历史交接文档：以下内容描述实施前的文档 ZIP。当前仓库已有营销源码与本机 Gemma 4 合成题记录；请以仓库 [README](../../README.md) 和[实现状态](implementation-status.md)为准。
+
 ## 接手材料
 
 把 ZIP 解压到任意本地目录，保留 `PRD.md`、`design.md`、`enterprise-readiness.md` 和本文件在同一目录。四个文档包含需求、上游提交、实施规格及企业落地差距。交接 ZIP 只含文档，**不含已实现代码、训练数据、LoRA 权重或实测结果**。数据与运行环境在目标电脑按阶段创建。
