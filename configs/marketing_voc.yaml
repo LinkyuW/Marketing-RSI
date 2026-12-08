@@ -2,13 +2,13 @@ schema_version: 1
 runs_root: runs/marketing
 model:
   base_url: http://127.0.0.1:11434
-  name: qwen2.5:3b
+  name: gemma4:26b
   temperature: 0
   num_ctx: 8192
   num_predict: 1024
 limits:
   episode_seconds: 120
-  max_model_calls: 6
+  max_model_calls: 8
   max_tool_calls: 5
   concurrency: 1
 improvement:

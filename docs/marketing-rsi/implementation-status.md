@@ -13,22 +13,22 @@ An `analyze` command can process a local gold-free batch snapshot and produce ev
 | Check | Actual result |
 |---|---|
 | Python and dependencies | Python 3.12.14; `pip check` found no broken requirements. |
-| Tests | 10 marketing tests passed, covering fixture bytes, split separation, tool scope and counts, time/claim boundaries, scoring, complete replay, resume, tamper detection, gold-free analysis, LoRA preparation and four-arm replay. |
+| Tests | 11 marketing tests passed, covering fixture bytes, split separation, tool scope and counts, time/claim boundaries, scoring, evidence grounding, complete replay, resume, tamper detection, gold-free analysis, LoRA preparation and four-arm replay. |
 | Packaging | Source distribution and wheel built; marketing Python modules, LoRA modules, schemas, baseline skill and prompts appear in the wheel. |
 | Synthetic fixture | 20 activities, 60 cases; feedback 18, validation 12, holdout 30. |
 | Skill replay | `fixtures → doctor → improve → evaluate → verify` exited 0; frozen skill `v1`; on holdout, human SOP 26/30 and improved skill 30/30. `--resume` preserved case results and the repeated `verify` exited 0. |
 | LoRA experiment replay | 60 synthetic training actions and 40 validation actions prepared. A/B/C/D each recorded 30 holdout cases (120 terminal records); passes 26/30, 30/30, 30/30, 30/30. The C/D behavior was scripted, **not a trained LoRA**. Independent verify and resume exited 0. |
 | Gold-free analysis | A core-file-only snapshot, with gold and replay removed, produced 60 review-required answers in a test; its integrity verifier passed. |
+| Live Ollama Gemma inference | Local `gemma4:26b` completed 18/18 synthetic feedback cases and 30/30 synthetic holdout cases with the baseline skill. Holdout execution totaled about 94 seconds, median 2.95 seconds per case. These were actual model calls, with no LoRA. |
 
-The pass counts above come from deliberately constructed **engineering replay**. They do not measure an LLM's accuracy, LoRA benefit or real marketing performance.
+The replay pass counts come from deliberately constructed **engineering replay**. The Gemma counts measure actual inference on synthetic cases only. Neither establishes real marketing accuracy or LoRA benefit.
 
 ## Still unverified
 
-- Ollama is not installed on this machine. The local model protocol is implemented but its live response quality, latency and hardware behavior have not been measured.
-- No local Qwen checkpoint, pinned tokenizer revision or working PyTorch/Transformers/PEFT training environment was available. `lora doctor` reports `ready=false`; no marketing LoRA weights were trained. An attempt to install training dependencies could not reach the package index from this environment.
+- The installed Ollama model is Q4_K_M GGUF for inference. No matching trainable Gemma 4 checkpoint, pinned tokenizer revision or working PyTorch/Transformers/PEFT training environment is available. `lora doctor` reports `ready=false`; no marketing LoRA weights were trained. The current full BF16/FP16 PEFT loader would exceed this machine's 32 GiB GPU memory before training activations. A compatible low-memory training path has not been verified.
 - No authorized real marketing data or reviewed trajectory labels were provided. A crawler alone will not provide product aliases, coverage metadata, promotional terms, adjudicated labels or training permission.
 - This is an offline CLI prototype. Enterprise login, team permissions, review interface, integrations, monitoring, security review and service targets remain future product work.
 
 ## Reproduce or extend
 
-Use the commands in the repository [README](../../README.md). Generated datasets and run state are ignored by Git. For future crawler data, follow [the marketing data contract](../../data/marketing/README.md); import the core snapshot to `analyze` first, then prepare group-disjoint reviewed cases for evaluation and model training. A real LoRA experiment needs a pinned local base checkpoint, training dependencies, expert-reviewed action trajectories and a new untouched holdout. Compare base and adapter on the same PEFT inference stack.
+Use the commands in the repository [README](../../README.md) and the [Gemma 4 local report](gemma4-local.md). Generated datasets and run state are ignored by Git. For future crawler data, follow [the marketing data contract](../../data/marketing/README.md); import the core snapshot to `analyze` first, then prepare group-disjoint reviewed cases for evaluation and model training. A real LoRA experiment needs a pinned local base checkpoint, compatible low-memory training dependencies, expert-reviewed action trajectories and a new untouched holdout. Compare base and adapter on the same inference stack.

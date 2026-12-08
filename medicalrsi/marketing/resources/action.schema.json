@@ -1,1 +1,62 @@
-{"$schema":"https://json-schema.org/draft/2020-12/schema","oneOf":[{"type":"object","required":["type","name","arguments"],"properties":{"type":{"const":"tool"},"name":{"enum":["count_posts","find_evidence","read_claims"]},"arguments":{"type":"object"}},"additionalProperties":false},{"type":"object","required":["type","answer"],"properties":{"type":{"const":"final"},"answer":{"type":"object"}},"additionalProperties":false}]}
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["type", "name", "arguments"],
+      "properties": {
+        "type": {"const": "tool"},
+        "name": {"const": "count_posts"},
+        "arguments": {
+          "type": "object",
+          "required": ["window", "dedupe", "group_by"],
+          "properties": {
+            "window": {"enum": ["current", "reference"]},
+            "dedupe": {"enum": ["canonical", "raw"]},
+            "group_by": {"enum": ["none", "version"]}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "name", "arguments"],
+      "properties": {
+        "type": {"const": "tool"},
+        "name": {"const": "find_evidence"},
+        "arguments": {
+          "type": "object",
+          "required": ["window", "group_by", "limit"],
+          "properties": {
+            "window": {"enum": ["current", "reference"]},
+            "group_by": {"enum": ["none", "version"]},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 5}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "name", "arguments"],
+      "properties": {
+        "type": {"const": "tool"},
+        "name": {"const": "read_claims"},
+        "arguments": {"type": "object", "maxProperties": 0}
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": ["type", "answer"],
+      "properties": {
+        "type": {"const": "final"},
+        "answer": {"type": "object"}
+      },
+      "additionalProperties": false
+    }
+  ]
+}

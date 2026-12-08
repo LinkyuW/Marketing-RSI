@@ -176,7 +176,7 @@ class OllamaBackend:
     def complete(self, role: str, messages: list[dict[str, str]], schema: dict[str, Any], context: dict[str, Any]) -> ModelReply:
         started = time.monotonic()
         payload = {
-            "model": self.model["name"], "messages": messages, "stream": False, "format": schema,
+            "model": self.model["name"], "messages": messages, "stream": False, "format": schema, "think": False,
             "options": {"temperature": self.model["temperature"], "num_ctx": self.model["num_ctx"], "num_predict": self.model["num_predict"], "seed": context.get("seed", 11)},
         }
         result = self._request("/api/chat", payload, max(1.0, context.get("timeout", 30)))

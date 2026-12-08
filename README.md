@@ -219,6 +219,12 @@ python -m medicalrsi.marketing verify --run-id replay-v1 --expect-backend replay
 python -m pytest tests/marketing -q
 ```
 
-`--resume` on `improve` or `evaluate` reuses completed case records when the run fingerprint matches. The local Ollama backend uses the same Solver protocol after `qwen2.5:3b` is installed and probed; it was not needed for replay. The marketing LoRA commands (`lora prepare/doctor/train/verify`) use separately reviewed training actions and an optional local PEFT environment. `configs/marketing_lora.yaml` deliberately has unset checkpoint revisions and requires local weights before training. A four-arm scripted replay can check the experiment plumbing with `evaluate --experiment lora-2x2 --backend replay`; it is not a trained adapter.
+`--resume` on `improve` or `evaluate` reuses completed case records when the run fingerprint matches. The Ollama Solver now defaults to the locally installed `gemma4:26b`. To probe real inference on one synthetic case, run:
+
+```powershell
+python -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend ollama --probe-case SYN-20261208-G01-claim
+```
+
+The marketing LoRA commands (`lora prepare/doctor/train/verify`) use separately reviewed training actions and an optional local PEFT environment. The Ollama `gemma4:26b` file is a Q4_K_M GGUF for inference; the current PEFT trainer cannot train directly from it. `configs/marketing_lora.yaml` deliberately has unset checkpoint revisions and requires a matching trainable checkpoint and working training dependencies. A four-arm scripted replay can check the experiment plumbing with `evaluate --experiment lora-2x2 --backend replay`; it is not a trained adapter. See [the local Gemma report](docs/marketing-rsi/gemma4-local.md) for measured synthetic results and the remaining LoRA conditions.
 
 For new crawler snapshots without gold answers, `analyze` accepts the core data contract and writes review-required answers and evidence IDs under `runs/marketing-analysis/<run-id>`. See [the marketing data contract](data/marketing/README.md), [implementation status](docs/marketing-rsi/implementation-status.md) and [enterprise readiness assessment](docs/marketing-rsi/enterprise-readiness.md). No crawler, publication workflow or enterprise identity integration is included.
