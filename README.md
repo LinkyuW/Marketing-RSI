@@ -202,3 +202,23 @@ A new clinical environment is a subclass of `medicalrsi.envs.base.Env` with its 
 ## License
 
 MIT (see [LICENSE](LICENSE)). The MedAgentBench tasks and graders shipped here keep their upstream terms, listed in [data/medagentbench/LICENSE](data/medagentbench/LICENSE) and [medicalrsi/envs/medagentbench/graders/LICENSE](medicalrsi/envs/medagentbench/graders/LICENSE). MedAgentGym, EHRSQL and MIMIC-III are not included and keep their own terms.
+
+## MarketingRSI local prototype
+
+The `medicalrsi.marketing` package adds a separate, local marketing VOC workflow while retaining the upstream clinical commands and code. It diagnoses trend, version distribution and promotional claim consistency through case-bound read-only tools. The current runnable proof uses deterministic synthetic data and a replay backend; replay results are **engineering checks, not model or business accuracy claims**.
+
+From the repository root with Python 3.12:
+
+```powershell
+python -m pip install -e ".[marketing,marketing-dev]"
+python -m medicalrsi.marketing fixtures --out data/marketing/generated/synthetic-v1 --seed 20261208
+python -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay
+python -m medicalrsi.marketing improve --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id replay-v1
+python -m medicalrsi.marketing evaluate --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id replay-v1
+python -m medicalrsi.marketing verify --run-id replay-v1 --expect-backend replay --dataset data/marketing/generated/synthetic-v1
+python -m pytest tests/marketing -q
+```
+
+`--resume` on `improve` or `evaluate` reuses completed case records when the run fingerprint matches. The local Ollama backend uses the same Solver protocol after `qwen2.5:3b` is installed and probed; it was not needed for replay. The marketing LoRA commands (`lora prepare/doctor/train/verify`) use separately reviewed training actions and an optional local PEFT environment. `configs/marketing_lora.yaml` deliberately has unset checkpoint revisions and requires local weights before training. A four-arm scripted replay can check the experiment plumbing with `evaluate --experiment lora-2x2 --backend replay`; it is not a trained adapter.
+
+For new crawler snapshots without gold answers, `analyze` accepts the core data contract and writes review-required answers and evidence IDs under `runs/marketing-analysis/<run-id>`. See [the marketing data contract](data/marketing/README.md), [implementation status](docs/marketing-rsi/implementation-status.md) and [enterprise readiness assessment](docs/marketing-rsi/enterprise-readiness.md). No crawler, publication workflow or enterprise identity integration is included.

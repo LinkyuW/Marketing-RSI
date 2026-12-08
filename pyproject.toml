@@ -17,6 +17,19 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+marketing = [
+  "jsonschema>=4.23,<5",
+  "tzdata>=2025.2",
+]
+marketing-dev = [
+  "pytest>=8.3,<9",
+]
+marketing-train = [
+  "torch>=2.4",
+  "transformers>=4.46,<6",
+  "peft>=0.13,<1",
+  "safetensors>=0.4",
+]
 # training and serving (tested versions)
 gpu = [
   "torch==2.11.0",
@@ -29,9 +42,10 @@ gpu = [
 
 [project.scripts]
 medicalrsi = "medicalrsi.cli:main"
+marketingrsi = "medicalrsi.marketing.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["medicalrsi*"]
 
 [tool.setuptools.package-data]
-"medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE"]
+"medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE", "marketing/resources/*.json", "marketing/resources/*.txt"]

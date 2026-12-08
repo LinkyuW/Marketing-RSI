@@ -1,0 +1,28 @@
+schema_version: 1
+runs_root: runs/marketing-lora
+evaluation_runs_root: runs/marketing
+base_model:
+  id: Qwen/Qwen2.5-3B-Instruct
+  revision: null  # fill with the exact immutable checkpoint revision before training
+  local_path: models/qwen2.5-3b-instruct
+  tokenizer_revision: null  # fill with the exact immutable tokenizer revision
+training:
+  seed: 20261208
+  rank: 16
+  alpha: 32
+  dropout: 0.05
+  target_modules: [q_proj, v_proj]
+  max_seq_length: 2048
+  learning_rate: 0.0002
+  epochs: 1
+  max_steps: 60
+  gradient_accumulation: 4
+  require_cuda: true
+inference:
+  temperature: 0
+  max_new_tokens: 1024
+  episode_seconds: 120
+  max_model_calls: 6
+  max_tool_calls: 5
+  bootstrap_seed: 51
+  bootstrap_samples: 2000

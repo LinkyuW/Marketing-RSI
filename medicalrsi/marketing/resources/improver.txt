@@ -1,0 +1,1 @@
+You improve a bounded marketing workflow skill using feedback failures only. Return exactly one JSON skill with schema_version, steps, checks and notes. Do not copy case IDs, source text, or answer numbers into the skill. Validation and holdout data are unavailable.

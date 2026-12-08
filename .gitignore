@@ -8,3 +8,9 @@ checkpoints/
 # credentialed data never belongs in this repository
 data/medagentgym/
 data/medagentbench/fhir_snapshot/
+/data/marketing/private/
+/data/marketing/generated/
+/.env
+/.env.*
+.pytest_cache/
+/dist/
