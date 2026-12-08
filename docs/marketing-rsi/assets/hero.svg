@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="390" viewBox="0 0 1200 390" role="img" aria-label="MarketingRSI: from launch conversations to evidence-backed decisions">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#081425"/>
+      <stop offset="0.52" stop-color="#10253a"/>
+      <stop offset="1" stop-color="#152a42"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#55dfd0"/>
+      <stop offset="1" stop-color="#a8a6ff"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#213e55" stop-opacity="0.92"/>
+      <stop offset="1" stop-color="#1a314a" stop-opacity="0.95"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="42"/></filter>
+  </defs>
+  <rect width="1200" height="390" rx="28" fill="url(#background)"/>
+  <circle cx="1092" cy="38" r="150" fill="#5a78ff" opacity="0.13" filter="url(#glow)"/>
+  <circle cx="556" cy="378" r="176" fill="#43dccc" opacity="0.11" filter="url(#glow)"/>
+  <path d="M0 326 C240 292 365 370 600 326 S920 280 1200 334" fill="none" stroke="#84bfc8" stroke-opacity="0.12" stroke-width="2"/>
+  <text x="58" y="72" fill="#72dfd5" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="4">EVIDENCE INTELLIGENCE  /  LOCAL FIRST</text>
+  <text x="54" y="160" fill="#f3f8ff" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="69" font-weight="700" letter-spacing="-3">Marketing<tspan fill="url(#accent)">RSI</tspan></text>
+  <text x="58" y="209" fill="#c5d5e8" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="22">From launch conversations to reviewable decisions.</text>
+  <rect x="58" y="247" width="109" height="32" rx="16" fill="#234e55"/>
+  <text x="112" y="268" text-anchor="middle" fill="#a8f3e7" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Read-only</text>
+  <rect x="177" y="247" width="126" height="32" rx="16" fill="#2a475d"/>
+  <text x="240" y="268" text-anchor="middle" fill="#c6e4f3" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Traceable</text>
+  <rect x="313" y="247" width="113" height="32" rx="16" fill="#344461"/>
+  <text x="370" y="268" text-anchor="middle" fill="#d9d5ff" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13" font-weight="600">Measurable</text>
+  <g transform="translate(650,84)">
+    <rect x="0" y="0" width="142" height="192" rx="17" fill="url(#card)" stroke="#6bd1d1" stroke-opacity="0.42"/>
+    <circle cx="71" cy="55" r="22" fill="#54dccc" opacity="0.16"/>
+    <path d="M56 55h30M71 40v30" stroke="#7ce9dc" stroke-width="3" stroke-linecap="round"/>
+    <text x="71" y="115" text-anchor="middle" fill="#f2f8ff" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Signals</text>
+    <text x="71" y="141" text-anchor="middle" fill="#aec4d8" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12">Posts · claims</text>
+    <path d="M153 97h24m-7-7 7 7-7 7" fill="none" stroke="#83ddd8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="184" y="0" width="142" height="192" rx="17" fill="url(#card)" stroke="#8bc2e4" stroke-opacity="0.42"/>
+    <circle cx="255" cy="55" r="22" fill="#79bbe6" opacity="0.16"/>
+    <path d="M245 53l8 8 13-17" fill="none" stroke="#a4d8f4" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="255" y="115" text-anchor="middle" fill="#f2f8ff" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Evidence</text>
+    <text x="255" y="141" text-anchor="middle" fill="#aec4d8" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12">Scoped · cited</text>
+    <path d="M337 97h24m-7-7 7 7-7 7" fill="none" stroke="#a3bee8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="368" y="0" width="142" height="192" rx="17" fill="url(#card)" stroke="#b8a6ef" stroke-opacity="0.5"/>
+    <circle cx="439" cy="55" r="22" fill="#aaa5f5" opacity="0.16"/>
+    <path d="M428 62l11-17 11 17z" fill="none" stroke="#cac2ff" stroke-width="3" stroke-linejoin="round"/>
+    <text x="439" y="115" text-anchor="middle" fill="#f2f8ff" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="18" font-weight="700">Decision</text>
+    <text x="439" y="141" text-anchor="middle" fill="#aec4d8" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="12">Human reviewed</text>
+  </g>
+  <text x="58" y="350" fill="#83a2b9" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="13">Built on MedicalRSI · Marketing workflow prototype · Synthetic benchmark</text>
+</svg>

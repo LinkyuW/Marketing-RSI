@@ -14,3 +14,4 @@ data/medagentbench/fhir_snapshot/
 /.env.*
 .pytest_cache/
 /dist/
+/build/

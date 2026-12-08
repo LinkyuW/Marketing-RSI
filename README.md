@@ -1,230 +1,126 @@
-<h3 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/title_dark.svg">
-    <img src="docs/assets/title.svg" width="640" alt="MedicalRSI">
-  </picture><br>
-  Medical Recursive Self-Improving Agents via Clinical Model-Harness Co-Evolution
-</h3>
-
 <p align="center">
-  <a href="https://arxiv.org/abs/2611.26806"><img src="https://img.shields.io/badge/arXiv-2611.26806-9B2C4E?logo=arxiv&logoColor=white" alt="arXiv 2611.26806"></a>
-  <a href="https://real-lab-nu.github.io/MedicalRSI/"><img src="https://img.shields.io/badge/Website-Project%20Page-6F8FC0?logo=googlechrome&logoColor=white" alt="Project page"></a>
-  <a href="https://huggingface.co/REAL-LAB-NU/MedicalRSI-MedAgentBench-Qwen3.5-9B"><img src="https://img.shields.io/badge/Model-Hugging%20Face-C9A227?logo=huggingface&logoColor=white" alt="Model on Hugging Face"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5FA8B8" alt="MIT license"></a>
+  <img src="docs/marketing-rsi/assets/hero.svg" width="100%" alt="MarketingRSI — from launch conversations to evidence-backed decisions">
 </p>
 
 <p align="center">
-  <a href="https://real-lab-nu.github.io/MedicalRSI/#demo"><img src="https://img.shields.io/badge/%E2%96%B6%20Interactive%20Demo-One%20Round%20of%20MedicalRSI-9B2C4E?style=for-the-badge" alt="Open the interactive demo"></a>
+  <a href="#快速开始"><img alt="Quick start" src="https://img.shields.io/badge/Quick%20Start-Run%20locally-46BFAE?style=for-the-badge"></a>
+  <a href="#本机验证结果"><img alt="Synthetic benchmark" src="https://img.shields.io/badge/Gemma%204-30%2F30%20synthetic-6D90D8?style=for-the-badge"></a>
+  <a href="#营销-lora"><img alt="LoRA status" src="https://img.shields.io/badge/LoRA-Pipeline%20only-8B83CF?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <a href="https://real-lab-nu.github.io/MedicalRSI/#demo"><img src="docs/assets/readme/demo.webp" width="100%" alt="One round of MedicalRSI in nine steps: a clinical workflow arrives, the Solver tries every patient, failures become evidence, the Improver writes candidate harnesses, the Solver tries each candidate, each harness earns its gain, one update trains both roles, the Improver adapts as the agent learns, and at test time a new workflow is fixed from a few failures."></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-586D8A"></a>
+  <a href="https://github.com/REAL-Lab-NU/MedicalRSI"><img alt="Built on MedicalRSI" src="https://img.shields.io/badge/Built%20on-MedicalRSI-586D8A"></a>
+  <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-586D8A">
+  <img alt="Local inference with Ollama" src="https://img.shields.io/badge/Inference-Ollama%20local-586D8A">
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/highlights_dark.webp">
-    <img src="docs/assets/readme/highlights_light.webp" width="100%" alt="One model, two roles. Rewarded by gain. Trained together.">
-  </picture>
-</p>
+<p align="center"><strong>新品上市 VOC 诊断 Agent · 可追溯证据 · 工作流技能迭代 · 可选营销 LoRA</strong></p>
 
-## <img src="docs/assets/readme/icons/emergency.svg" height="32"> The Problem
+MarketingRSI 将社媒讨论和宣传条款整理为可复核的运营建议。模型负责按案例调用工具、组织结论；计数和数据范围由本地只读工具控制，每条建议保留证据 ID，最终由人审核。项目基于 [MedicalRSI](https://github.com/REAL-Lab-NU/MedicalRSI) 的 Solver / Improver 思路实现独立营销流程，原有医疗代码和许可证保留。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/problem_dark.webp">
-    <img src="docs/assets/readme/problem_light.webp" width="100%" alt="One workflow, many patients. Fixed after deployment. A fixed improving strategy. Recursive self-improvement: an agent improves not only itself but also its improving strategy.">
-  </picture>
-</p>
+> [!IMPORTANT]
+> 当前交付是**离线工程原型**。下文的模型成绩来自合成数据；尚无真实营销数据验证、训练完成的营销 LoRA 或企业生产部署。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hard_dark.webp">
-    <img src="docs/assets/readme/hard_light.webp" width="100%" alt="Why this is hard in medicine: no reference harness, and errors change as the agent learns. The central question: how can a medical agent continually improve its improving strategy from its own outcomes?">
-  </picture>
-</p>
+## 一眼看懂
 
-## <img src="docs/assets/readme/icons/hub.svg" height="32"> Clinical Model-Harness Co-Evolution
+| 输入 | 系统完成的事 | 输出 |
+|---|---|---|
+| 带时间、平台、产品、版本和来源信息的帖子；创意文案与生效条款 | 限定案例范围、去重计数、比较趋势、核对版本与条款、引用证据 | 结构化诊断、证据 ID、需人工审核的建议 |
+| 失败案例与独立验证组 | Improver 生成候选工作流技能，Solver 复验后冻结版本 | 可复算的技能 A/B 报告 |
+| 经授权且复核的逐回合目标动作 | 可选 PEFT 适配器训练与四臂对照流程 | 适配器身份、训练记录及 A/B/C/D 评测；**当前尚无真实权重** |
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/roles_dark.webp">
-    <img src="docs/assets/readme/roles_light.webp" width="100%" alt="Solver: the medical agent itself. Improver: its learnable improving strategy.">
-  </picture>
-</p>
+## 架构
 
-### Overview of MedicalRSI
-
-<p align="center">
-  <a href="docs/assets/method.webp"><img src="docs/assets/method.webp" width="100%" alt="Overview of MedicalRSI: the Solver attempts a workflow with H0, the attempts become workflow evidence, the Improver writes candidate harnesses, the Solver evaluates each of them, rewards are computed, and one joint update trains both roles; workflow memory keeps the better harness."></a>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/components_dark.webp">
-    <img src="docs/assets/readme/components_light.webp" width="100%" alt="What makes it work: workflow evidence, skills and tools, workflow memory, counterfactual gain reward, joint dual-role optimization, test-time adaptation.">
-  </picture>
-</p>
-
-### Details of the Failure-Grounded Medical Harness
-
-<p align="center">
-  <a href="docs/assets/harness.webp"><img src="docs/assets/harness.webp" width="100%" alt="Clinical workflow evidence, the medical harness (skills, tools and workflow memory) and test-time adaptation to a new workflow."></a>
-</p>
-
-## <img src="docs/assets/readme/icons/insights.svg" height="32"> Results
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/stats_dark.webp">
-    <img src="docs/assets/readme/stats_light.webp" width="100%" alt="85.1% on MedAgentBench, 89.0% on MedAgentGym, 3.3 times the Base Agent on unseen workflows, and 7 of 7 other solvers improve with harnesses from our Improver.">
-  </picture>
-</p>
-
-### MedicalRSI Outperforms Existing Methods and Keeps Improving
-
-<p align="center">
-  <a href="docs/assets/teaser.webp"><img src="docs/assets/teaser.webp" width="100%" alt="Tasks solved on MedAgentBench by method group, and improvement over training rounds for MedicalRSI, the GRPO Improver and the GRPO Solver."></a>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/table_dark.webp">
-    <img src="docs/assets/readme/table_light.webp" width="100%" alt="Tasks solved on MedAgentBench with Qwen3.5-9B on training and unseen workflows for the Base Agent, harness-only, model-only and MedicalRSI.">
-  </picture>
-</p>
-
-### Analysis of Co-Evolution
-
-<p align="center">
-  <a href="docs/assets/coevo.webp"><img src="docs/assets/coevo.webp" width="100%" alt="Analysis of co-evolution: one solver with two improvers, and the gain of each role over training rounds."></a>
-</p>
-
-### Analysis of Transfer Beyond Training
-
-<p align="center">
-  <a href="docs/assets/transfer.webp"><img src="docs/assets/transfer.webp" width="100%" alt="Transfer beyond training: new solvers, a new Improver and a new database."></a>
-</p>
-
-## <img src="docs/assets/readme/icons/clinical_notes.svg" height="32"> Case Study
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/case_dark.webp">
-    <img src="docs/assets/readme/case_light.webp" width="100%" alt="A task from a workflow never seen in training: the Solver alone passes 2 of 11 checks; with the harness written from these failures it passes 11 of 11, without any retraining.">
-  </picture>
-</p>
-
-<p align="center">
-  <a href="docs/assets/case.webp"><img src="docs/assets/case.webp" width="100%" alt="Case study on an unseen workflow: the Solver's trajectory alone, the harness written by MedicalRSI, and the Solver's trajectory with the harness."></a>
-</p>
-
-## <img src="docs/assets/readme/icons/rocket_launch.svg" height="32"> Quick Start
-
-> [!TIP]
-> The released MedAgentBench model needs no training: download it and run `evaluate`.
-
-### Installation
-
-```bash
-conda create -n medicalrsi python=3.12 -y && conda activate medicalrsi
-pip install -e ".[gpu]"        # one environment for both benchmarks
+```mermaid
+flowchart LR
+    A[产品目录 / 帖子 / 宣传条款] --> B[快照契约与来源校验]
+    B --> C[(本地只读索引)]
+    D[案例范围与工作流技能] --> E[Solver · Ollama Gemma 4]
+    C -->|count_posts / find_evidence / read_claims| E
+    E --> F[结构化结论 + 证据 ID]
+    F --> G[独立评分或人工复核]
+    G --> H[反馈与候选技能]
+    H -->|验证并冻结| D
+    I[经授权、已复核的训练动作] -.-> J[可选营销 LoRA]
+    J -.->|训练完成后四臂对照| E
 ```
 
-### Data
+- **数据边界**：案例锁定产品、平台、时间窗和采集覆盖；工具只接受固定参数，不开放任意 SQL 或写操作。
+- **证据边界**：最终答案不能引用未读取的帖子或条款；缺失覆盖与“确实零帖”分别处理。
+- **评测边界**：按活动和同源文本簇分组，反馈、验证、留出分离；技术失败也计入分母，报告可独立复算。
+- **人的边界**：批量分析输出标记“需人工审核”，不自动发布或投放。
 
-```bash
-# MedAgentBench: tasks, split and warm-start data are in data/medagentbench; start its FHIR server
-docker run -d -p 8080:8080 jyxsu6/medagentbench:latest
-# optional: save the server's data once, then MedicalRSI serves it without Docker (env.fhir_snapshot)
-python -m medicalrsi.envs.medagentbench.fhir_snapshot --base http://localhost:8080/fhir/ --out data/medagentbench/fhir_snapshot
+更完整的模块说明见[技术方案](docs/marketing-rsi/design.md)和[实现状态](docs/marketing-rsi/implementation-status.md)。
 
-# MedAgentGym (MIMIC-III, PhysioNet credentialed access): build the split
-python -m medicalrsi.envs.medagentgym.prepare --source <MedAgentGym>/ehr_seqsql \
-    --database <EHRSQL>/mimic_iii.sqlite --out data/medagentgym
-ln -s <EHRSQL>/mimic_iii.sqlite data/medagentgym/mimic_iii.sqlite
-```
+## 本机验证结果
 
-### Evaluate the released model
+| 验证类型 | 数据与后端 | 结果 | 说明 |
+|---|---|---:|---|
+| 实际模型推理 | Ollama `gemma4:26b`，18 道合成反馈题 | 18/18 | 用于调通工具协议与输出格式 |
+| 实际模型推理 | 同一模型，10 个独立活动组的 30 道合成留出题 | **30/30** | 趋势、版本、条款各 10 道；累计约 94 秒，中位每题约 2.95 秒 |
+| 自动测试 | Python 测试 | **11/11** | 覆盖数据契约、只读范围、证据约束、续跑、复算及实验流程 |
+| 技能 A/B 工程回放 | 30 道合成留出题，预设脚本后端 | 26/30 → 30/30 | 验证技能选择和配对评测流程，**不是模型提升** |
+| LoRA 四臂工程回放 | A/B/C/D 各 30 条，预设脚本后端 | 120 条终态 | 验证记录与复算，**C/D 没有加载训练权重** |
 
-```bash
-hf download REAL-LAB-NU/MedicalRSI-MedAgentBench-Qwen3.5-9B --local-dir checkpoints/medagentbench
-python -m medicalrsi evaluate --config configs/medagentbench_qwen3.5-9b.yaml \
-    --adapter checkpoints/medagentbench/adapter --memory checkpoints/medagentbench/memory
-```
+逐题记录：[Gemma 4 反馈题](docs/marketing-rsi/evidence/gemma4-feedback-20261208.json) · [Gemma 4 留出题](docs/marketing-rsi/evidence/gemma4-holdout-20261208.json)。记录包含模型 digest、数据与源码摘要、工具轨迹和逐题结果。本机模型摘要为 `08ae7ec1744bd7f451c4a530afb39d2673ad9d07a8369b8a33a3613b41212a68`。
 
-### Train
+合成题验证的是程序和模型在已知口径上的表现，不能推断真实社媒文本的识别率、业务收益或 LoRA 收益。真实数据需要另建此前未查看答案的活动留出组。
 
-```bash
-# MedAgentBench: warm start, then ten rounds of co-evolution and the test
-python -m medicalrsi warmstart --config configs/medagentbench_qwen3.5-9b.yaml
-python -m medicalrsi train --config configs/medagentbench_qwen3.5-9b.yaml
+## 快速开始
 
-# MedAgentGym: the warm-start harnesses come from a teacher model (OpenAI-compatible API, OPENAI_API_KEY)
-python -m medicalrsi warmstart --config configs/medagentgym_qwen3.5-9b.yaml --set warmstart.teacher_model=<model>
-python -m medicalrsi train --config configs/medagentgym_qwen3.5-9b.yaml
-```
-
-> [!NOTE]
-> MIMIC-III requires PhysioNet credentialed access. Follow PhysioNet's terms when a hosted LLM writes the warm-start
-> harnesses.
-
-## <img src="docs/assets/readme/icons/folder_open.svg" height="32"> Repository
-
-```
-medicalrsi/
-├── coevolve.py     Clinical Model-Harness Co-Evolution: rounds, gain reward, memory, joint update
-├── evaluate.py     test-time adaptation to new workflows and the scores
-├── warmstart.py    teacher harnesses and the warm start
-├── policy.py       the dual-role policy: the Solver's attempts and the Improver's harnesses
-├── trainer.py      joint dual-role GRPO and supervised fine-tuning (torchrun)
-├── llm.py          vLLM servers with the current LoRA adapter
-├── envs/           clinical environments: medagentbench (FHIR), medagentgym (SQL)
-└── prompts/        the Improver's prompt for each environment
-configs/            the two runs of the paper
-data/               MedAgentBench tasks, split and warm-start data
-docs/               the project page
-```
-
-A new clinical environment is a subclass of `medicalrsi.envs.base.Env` with its Improver prompt in `medicalrsi/prompts`.
-
-## <img src="docs/assets/readme/icons/format_quote.svg" height="32"> Citation
-
-```bibtex
-@article{wang2026medicalrsi,
-  title   = {MedicalRSI: Medical Recursive Self-Improving Agents via Clinical Model-Harness Co-Evolution},
-  author  = {Wang, Ziqing and Palangi, Hamid and Zhao, Lili and Ding, Kaize},
-  journal = {arXiv preprint arXiv:2611.26806},
-  year    = {2026}
-}
-```
-
-## License
-
-MIT (see [LICENSE](LICENSE)). The MedAgentBench tasks and graders shipped here keep their upstream terms, listed in [data/medagentbench/LICENSE](data/medagentbench/LICENSE) and [medicalrsi/envs/medagentbench/graders/LICENSE](medicalrsi/envs/medagentbench/graders/LICENSE). MedAgentGym, EHRSQL and MIMIC-III are not included and keep their own terms.
-
-## MarketingRSI local prototype
-
-The `medicalrsi.marketing` package adds a separate, local marketing VOC workflow while retaining the upstream clinical commands and code. It diagnoses trend, version distribution and promotional claim consistency through case-bound read-only tools. The current runnable proof uses deterministic synthetic data and a replay backend; replay results are **engineering checks, not model or business accuracy claims**.
-
-From the repository root with Python 3.12:
+需要 Python 3.12。以下以 PowerShell 为例，在仓库根目录运行；没有 Ollama 时可先用回放检查流程。
 
 ```powershell
-python -m pip install -e ".[marketing,marketing-dev]"
-python -m medicalrsi.marketing fixtures --out data/marketing/generated/synthetic-v1 --seed 20261208
-python -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay
-python -m medicalrsi.marketing improve --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id replay-v1
-python -m medicalrsi.marketing evaluate --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id replay-v1
-python -m medicalrsi.marketing verify --run-id replay-v1 --expect-backend replay --dataset data/marketing/generated/synthetic-v1
-python -m pytest tests/marketing -q
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[marketing,marketing-dev]"
+.\.venv\Scripts\python.exe -m medicalrsi.marketing fixtures --out data/marketing/generated/synthetic-v1 --seed 20261208
+.\.venv\Scripts\python.exe -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay
+.\.venv\Scripts\python.exe -m pytest tests/marketing -q
 ```
 
-`--resume` on `improve` or `evaluate` reuses completed case records when the run fingerprint matches. The Ollama Solver now defaults to the locally installed `gemma4:26b`. To probe real inference on one synthetic case, run:
+用本地 Gemma 4 跑真实模型探针：
 
 ```powershell
-python -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend ollama --probe-case SYN-20261208-G01-claim
+.\.venv\Scripts\python.exe -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend ollama --probe-case SYN-20261208-G01-claim
 ```
 
-The marketing LoRA commands (`lora prepare/doctor/train/verify`) use separately reviewed training actions and an optional local PEFT environment. The Ollama `gemma4:26b` file is a Q4_K_M GGUF for inference; the current PEFT trainer cannot train directly from it. `configs/marketing_lora.yaml` deliberately has unset checkpoint revisions and requires a matching trainable checkpoint and working training dependencies. A four-arm scripted replay can check the experiment plumbing with `evaluate --experiment lora-2x2 --backend replay`; it is not a trained adapter. See [the local Gemma report](docs/marketing-rsi/gemma4-local.md) for measured synthetic results and the remaining LoRA conditions.
+Ollama 应运行在配置中的 `http://127.0.0.1:11434`，且已安装 `gemma4:26b`；尚未安装时可在可用的 Ollama 命令行运行 `ollama pull gemma4:26b`。模型较大，首次加载可能比上面的热启动耗时长。
 
-For new crawler snapshots without gold answers, `analyze` accepts the core data contract and writes review-required answers and evidence IDs under `runs/marketing-analysis/<run-id>`. See [the marketing data contract](data/marketing/README.md), [implementation status](docs/marketing-rsi/implementation-status.md) and [enterprise readiness assessment](docs/marketing-rsi/enterprise-readiness.md). No crawler, publication workflow or enterprise identity integration is included.
+对批量快照生成需人工审核的建议：
+
+```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing analyze --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend ollama --run-id gemma4-demo
+```
+
+完整的技能 `improve → evaluate → verify` 命令和数据格式见[运行说明](docs/marketing-rsi/gemma4-local.md)与[数据契约](data/marketing/README.md)。
+
+## 营销 LoRA
+
+项目保留了营销专用适配器的数据准备、PEFT 训练代码、哈希登记及四臂评测入口；营销适配器不会复用医疗任务权重。**当前没有已训练的营销 LoRA。** 本机 Ollama `gemma4:26b` 是 Q4_K_M GGUF 推理文件，不能直接作为现有 PEFT 训练器的基础权重。`lora doctor` 目前返回 `ready=false`；还缺匹配的可训练 checkpoint、固定修订号、训练依赖以及经过验证的低显存方案。
+
+```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing lora doctor --config configs/marketing_lora.yaml
+```
+
+若未来训练适配器，基础模型与适配器必须在同一推理栈、同一工具和同一留出组上做 A/B/C/D 对照。合成轨迹只适合工程试验；爬虫文本进入训练前仍需确认权属、脱敏、来源覆盖、别名、宣传条款和人工复核的目标动作。详见[本机 Gemma 与 LoRA 记录](docs/marketing-rsi/gemma4-local.md)。
+
+## 项目结构
+
+```text
+medicalrsi/marketing/       营销数据、工具、Solver、评分、技能与分析流程
+medicalrsi/marketing/lora/  营销适配器数据准备、训练和对照评测
+configs/marketing_*.yaml   本地 Gemma 推理与 LoRA 试验配置
+data/marketing/README.md   爬虫快照需要遵守的数据契约
+docs/marketing-rsi/        需求、架构、企业落地评估与本机验证记录
+tests/marketing/           营销流程的自动测试
+medicalrsi/envs/           MedicalRSI 原有医疗环境，保持独立
+```
+
+## 距离企业使用
+
+当前适合本机演示和受控数据试验。进入企业试点仍需真实且获授权的数据、业务人员复核、对新活动的独立评测、审核界面和责任流程；生产使用还需权限、审计、监控、升级回滚及安全与隐私审查。[企业落地差距评估](docs/marketing-rsi/enterprise-readiness.md)列出了阶段门槛。
+
+## 来源与许可证
+
+本项目基于 [REAL-Lab-NU/MedicalRSI](https://github.com/REAL-Lab-NU/MedicalRSI) 的 `f3584ea1cd2919add8ae40c7738d25022e74b07a` 提交扩展；保留上游医疗代码、原有许可证及第三方数据许可说明。MedicalRSI 对应论文：[arXiv:2611.26806](https://arxiv.org/abs/2611.26806)。项目主体使用 [MIT License](LICENSE)；第三方基准与医疗数据遵守各自条款。
