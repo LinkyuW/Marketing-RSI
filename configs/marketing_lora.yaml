@@ -2,10 +2,10 @@ schema_version: 1
 runs_root: runs/marketing-lora
 evaluation_runs_root: runs/marketing
 base_model:
-  id: google/gemma-4-26B-A4B-it
-  revision: null  # fill with the exact immutable checkpoint revision before training
-  local_path: models/gemma-4-26B-A4B-it  # matching trainable checkpoint; Ollama GGUF is inference-only here
-  tokenizer_revision: null  # fill with the exact immutable tokenizer revision
+  id: Qwen/Qwen2.5-3B-Instruct
+  revision: aa8e72537993ba99e69dfaafa59ed015b17504d1
+  local_path: models/qwen2.5-3b-instruct
+  tokenizer_revision: aa8e72537993ba99e69dfaafa59ed015b17504d1
 training:
   seed: 20261208
   rank: 16

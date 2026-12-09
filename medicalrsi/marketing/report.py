@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from medicalrsi.marketing.contracts import ContractError, canonical_bytes, digest, read_json, write_json
+from medicalrsi.marketing.contracts import ContractError, canonical_bytes, digest, file_sha, read_json, write_json
 from medicalrsi.marketing.dataset import Dataset, load_dataset
 from medicalrsi.marketing.scoring import grade
 from medicalrsi.marketing.store import RunStore
@@ -163,6 +163,9 @@ def verify_run(run_dir: Path, expected_backend: str, dataset_root: Path | None =
         raise ContractError("backend or run stage mismatch")
     if digest(manifest["inputs"]) != manifest["base_fp"]:
         raise ContractError("run input fingerprint mismatch")
+    reviewed_sha = manifest["inputs"].get("reviewed_feedback_sha")
+    if reviewed_sha is not None and (not (run_dir / "reviewed_feedback.jsonl").is_file() or file_sha(run_dir / "reviewed_feedback.jsonl") != reviewed_sha):
+        raise ContractError("reviewed feedback snapshot changed")
     frozen = read_json(run_dir / "frozen_skill.json")
     if digest(frozen["skill"]) != frozen["skill_hash"] or frozen["skill_hash"] != manifest.get("frozen_skill_hash"):
         raise ContractError("frozen skill mismatch")

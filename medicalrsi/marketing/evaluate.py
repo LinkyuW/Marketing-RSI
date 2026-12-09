@@ -21,7 +21,11 @@ def evaluate_run(config: dict[str, Any], dataset_root: str | Path, backend: Any,
     if digest(frozen["skill"]) != frozen["skill_hash"]:
         raise ContractError("frozen skill hash mismatch")
     dataset = load_dataset(dataset_root, include_holdout_gold=True)
-    manifest = run_manifest(config, dataset, backend)
+    stored_manifest = read_json(run_dir / "manifest.json")
+    reviewed_sha = stored_manifest.get("inputs", {}).get("reviewed_feedback_sha")
+    if reviewed_sha is not None and (not (run_dir / "reviewed_feedback.jsonl").is_file() or file_sha(run_dir / "reviewed_feedback.jsonl") != reviewed_sha):
+        raise ContractError("reviewed feedback snapshot changed")
+    manifest = run_manifest(config, dataset, backend, reviewed_feedback_sha=reviewed_sha)
     if frozen["base_fp"] != manifest["base_fp"]:
         raise ContractError("frozen skill and current run fingerprint differ")
     baseline = resource_json("baseline_skill.json")

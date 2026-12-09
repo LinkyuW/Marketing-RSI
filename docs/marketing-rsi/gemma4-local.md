@@ -20,6 +20,8 @@ python -m medicalrsi.marketing doctor --config configs/marketing_voc.yaml --data
 
 ## LoRA 目前的边界
 
-本机 Ollama 的 `gemma4:26b` 是推理用 GGUF，不能直接交给当前的 Transformers/PEFT 训练器。当前配置下，`lora doctor` 的结果为 `ready=false`：没有匹配的可训练模型权重和固定修订号，当前 Python 环境也没有 PyTorch、Transformers、PEFT。现有训练代码会以 BF16/FP16 加载整个基础模型；25.2B 参数的 BF16 权重本身约需 47 GiB，超过本机约 32 GiB 显存，尚未计入训练激活值。因此**没有训练出营销 LoRA，也没有证明这台机器能训练此模型**。
+以下是 2026-12-08 对 Gemma 4 的检查记录；营销 LoRA 的默认训练基座后来改为 Qwen2.5-3B-Instruct，当前状态见[实现记录](implementation-status.md)。
+
+本机 Ollama 的 `gemma4:26b` 是推理用 GGUF，不能直接交给当前的 Transformers/PEFT 训练器。当时配置下，`lora doctor` 的结果为 `ready=false`：没有匹配的可训练模型权重和固定修订号，当时的 Python 环境也没有 PyTorch、Transformers、PEFT。现有训练代码会以 BF16/FP16 加载整个基础模型；25.2B 参数的 BF16 权重本身约需 47 GiB，超过本机约 32 GiB 显存，尚未计入训练激活值。因此**没有训练出营销 LoRA，也没有证明这台机器能训练此模型**。
 
 若继续以 Gemma 4 为基础训练，需要先取得与 Ollama 模型架构、分词器匹配且允许微调的可训练 checkpoint，固定版本；再采用经过 Gemma 4 MoE 兼容性验证的低显存 QLoRA 或其他训练方案，安装依赖并测实际显存。训练数据需是获授权、人工复核过的营销轨迹；合成数据只适合工程试验。训练完成后，还要验证适配器能否在目标推理栈加载，并把基础模型与适配器在同一推理栈上比较。当前四臂回放只是实验流程验证。

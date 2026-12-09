@@ -28,6 +28,7 @@ MarketingRSI 将社媒讨论和宣传条款整理为可复核的运营建议。�
 |---|---|---|
 | 带时间、平台、产品、版本和来源信息的帖子；创意文案与生效条款 | 限定案例范围、去重计数、比较趋势、核对版本与条款、引用证据 | 结构化诊断、证据 ID、需人工审核的建议 |
 | 失败案例与独立验证组 | Improver 生成候选工作流技能，Solver 复验后冻结版本 | 可复算的技能 A/B 报告 |
+| 用户对具体回答的纠错 | 本地保存原回答与依据，人工区分技能、数据和工具问题 | 已确认的技能问题进入下一次离线改进实验 |
 | 经授权且复核的逐回合目标动作 | 可选 PEFT 适配器训练与四臂对照流程 | 适配器身份、训练记录及 A/B/C/D 评测；**当前尚无真实权重** |
 
 ## 架构
@@ -59,7 +60,7 @@ flowchart LR
 |---|---|---:|---|
 | 实际模型推理 | Ollama `gemma4:26b`，18 道合成反馈题 | 18/18 | 用于调通工具协议与输出格式 |
 | 实际模型推理 | 同一模型，10 个独立活动组的 30 道合成留出题 | **30/30** | 趋势、版本、条款各 10 道；累计约 94 秒，中位每题约 2.95 秒 |
-| 自动测试 | Python 测试 | **15/15** | 覆盖数据契约、只读范围、证据约束、续跑、复算、WorkBuddy 导入及实验流程 |
+| 自动测试 | Python 测试 | **18/18** | 覆盖数据契约、只读范围、证据约束、续跑、复算、WorkBuddy 导入、纠错闭环及实验流程 |
 | 技能 A/B 工程回放 | 30 道合成留出题，预设脚本后端 | 26/30 → 30/30 | 验证技能选择和配对评测流程，**不是模型提升** |
 | LoRA 四臂工程回放 | A/B/C/D 各 30 条，预设脚本后端 | 120 条终态 | 验证记录与复算，**C/D 没有加载训练权重** |
 
@@ -102,30 +103,71 @@ Ollama 应运行在配置中的 `http://127.0.0.1:11434`，且已安装 `gemma4:
 先用合成数据检查完整流程，不需要小红书账号：
 
 ```powershell
-.\.venv\Scripts\python.exe -m medicalrsi.marketing daily sample --daily-dir data/marketing/generated/workbuddy-example --as-of 2026-12-09
-.\.venv\Scripts\python.exe -m medicalrsi.marketing daily snapshot --daily-dir data/marketing/generated/workbuddy-example --as-of 2026-12-09 --out data/marketing/generated/workbuddy-snapshot
-.\.venv\Scripts\python.exe -m medicalrsi.marketing analyze --config configs/marketing_voc.yaml --dataset data/marketing/generated/workbuddy-snapshot --backend replay --run-id workbuddy-example
-.\.venv\Scripts\python.exe -m medicalrsi.marketing daily report --snapshot data/marketing/generated/workbuddy-snapshot --run-dir runs/marketing-analysis/workbuddy-example --out data/marketing/generated/workbuddy-report.md
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily sample --daily-dir data/marketing/generated/workbuddy-chat-example-v2 --as-of 2026-12-09
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily snapshot --daily-dir data/marketing/generated/workbuddy-chat-example-v2 --as-of 2026-12-09 --out data/marketing/generated/workbuddy-chat-demo-v2
+.\.venv\Scripts\python.exe -m medicalrsi.marketing analyze --config configs/marketing_voc.yaml --dataset data/marketing/generated/workbuddy-chat-demo-v2 --backend replay --run-id workbuddy-example
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily report --snapshot data/marketing/generated/workbuddy-chat-demo-v2 --run-dir runs/marketing-analysis/workbuddy-example --out data/marketing/generated/workbuddy-report.md
 ```
 
 真实采集工具导出两份 JSONL 后，用 `daily ingest` 存入 Git 忽略的 `data/marketing/private/`；字段与命令见[数据契约](data/marketing/README.md)。一次采集只形成样例，**不能推断 7 天趋势或全站口碑**。搜索页的排序、翻页与返回上限必须随采集记录复核；真实文本和登录状态不会提交到仓库。当前仓库提供采集后的导入、去重、快照和日报链路，尚未提供经过真实页面验证的自动爬虫。
 
-## 营销 LoRA
+## WorkBuddy 聊天界面
 
-项目保留了营销专用适配器的数据准备、PEFT 训练代码、哈希登记及四臂评测入口；营销适配器不会复用医疗任务权重。**当前没有已训练的营销 LoRA。** 本机 Ollama `gemma4:26b` 是 Q4_K_M GGUF 推理文件，不能直接作为现有 PEFT 训练器的基础权重。`lora doctor` 目前返回 `ready=false`；还缺匹配的可训练 checkpoint、固定修订号、训练依赖以及经过验证的低显存方案。
+Windows 上可以双击 `start_chat.cmd`，或在仓库目录运行：
 
 ```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing.web
+```
+
+程序会打开 `http://127.0.0.1:8765/`。首次启动会自动生成**合成演示**的 WorkBuddy 快照（28 条笔记），可在页面中提问、查看来源笔记与智能体的数据工具调用，并在本机 Ollama `gemma4:26b` 和 Qwen2.5-3B 基础模型间切换。Gemma 4 可以运行原有的多步 Solver；Qwen 基础模型用于开放问答，趋势数值由只读工具核算。浏览器会在本机保存对话历史，侧栏可删除对话。页面只绑定 `127.0.0.1`，不会发布或上传快照。
+
+有经过验证的真实快照时，可用 `--dataset <快照目录>` 启动。完成营销 LoRA 训练后，增加 `--adapter-run-id <训练 run-id>`，界面才会出现该适配器选项。示例数据的回答不能代表 WorkBuddy 的真实口碑。
+
+### 用户纠错接入 RSI
+
+每条回答下方可点“纠正这条回答”，填写问题和核对后的结论。侧栏“纠错与复核”会显示原回答、引用笔记与工具过程；复核人需要明确归因为**技能、数据或工具**。只有已确认的结构化智能体回答且归因为技能的问题，才会进入离线 Improver。数据和工具问题保留在本地待修队列，不会被误当作提示词问题。原回答与纠错保存在 Git 忽略的 `data/marketing/private/chat-feedback.sqlite`；更换存储位置时，聊天服务使用 `--feedback-db`，下方命令也指向同一文件。
+
+确认至少一条技能纠错后，在仓库目录运行以下命令。先按“快速开始”生成独立的合成基准；`reviewed-demo` 是示例 run ID，每次输入变化都应换一个新 ID。
+
+```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing improve --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id reviewed-demo --reviewed-feedback-db data/marketing/private/chat-feedback.sqlite
+.\.venv\Scripts\python.exe -m medicalrsi.marketing evaluate --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --backend replay --run-id reviewed-demo
+.\.venv\Scripts\python.exe -m medicalrsi.marketing verify --config configs/marketing_voc.yaml --dataset data/marketing/generated/synthetic-v1 --run-id reviewed-demo --expect-backend replay
+.\.venv\Scripts\python.exe -m medicalrsi.marketing.web --skill-run-id reviewed-demo
+```
+
+实验会把选中的纠错固定在 `runs/marketing/reviewed-demo/reviewed_feedback.jsonl`，并校验摘要；新增纠错不会改变已经冻结的实验。单次按当前配置最多选 8 条已确认、尚未用于实验的技能纠错，实际送进 Improver 的记录会在复核列表显示 run ID；剩余记录可用新的 run ID 再跑一批。最后一条启动命令仅在留出评测优于基线、证据错误和运行故障没有增加，且报告复验通过时才加载新技能。页面会显示版本及“工程回放”标识。若要测真实本地模型，将前三条命令中的 `replay` 改为 `ollama` 并使用新的 run ID；仍需用独立真实业务样本验证，不能把合成回放当成 WorkBuddy 效果或自动训练 LoRA。
+
+## 营销 LoRA
+
+项目保留了营销专用适配器的数据准备、PEFT 训练代码、哈希登记及四臂评测入口；营销适配器不会复用医疗任务权重。默认训练基座已配置为 `Qwen/Qwen2.5-3B-Instruct` 的固定修订 `aa8e72537993ba99e69dfaafa59ed015b17504d1`，本地权重目录为 `models/qwen2.5-3b-instruct`，该目录不提交到 Git。**当前没有已训练的营销 LoRA。** Ollama `gemma4:26b` 仍只用于原有推理试验。
+
+Qwen2.5-3B-Instruct 的权重采用 **Qwen Research License**，默认只允许非商业研究和评估；企业商用需要向阿里云另行申请许可。下载模型时请保留随权重提供的 `LICENSE`。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[marketing,marketing-train]"
+.\.venv\Scripts\python.exe -m pip install "torch==2.11.0+cu130" --index-url https://download.pytorch.org/whl/cu130
+.\.venv\Scripts\hf.exe download Qwen/Qwen2.5-3B-Instruct --revision aa8e72537993ba99e69dfaafa59ed015b17504d1 --local-dir models/qwen2.5-3b-instruct
 .\.venv\Scripts\python.exe -m medicalrsi.marketing lora doctor --config configs/marketing_lora.yaml
 ```
 
-若未来训练适配器，基础模型与适配器必须在同一推理栈、同一工具和同一留出组上做 A/B/C/D 对照。合成轨迹只适合工程试验；爬虫文本进入训练前仍需确认权属、脱敏、来源覆盖、别名、宣传条款和人工复核的目标动作。详见[本机 Gemma 与 LoRA 记录](docs/marketing-rsi/gemma4-local.md)。
+在仓库目录中运行以下命令，可用上文生成的 `synthetic-v1` 数据做一次工程试跑；每次训练应使用新的 `--run-id`。本机已验证 CUDA 13.0、BF16 和一条 1262 token 合成样本的 LoRA 参数更新。
+
+```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing lora prepare --source data/marketing/generated/synthetic-v1 --out data/marketing/generated/lora-prepared-demo
+.\.venv\Scripts\python.exe -m medicalrsi.marketing lora train --config configs/marketing_lora.yaml --train-data data/marketing/generated/lora-prepared-demo --run-id qwen-synthetic-demo
+.\.venv\Scripts\python.exe -m medicalrsi.marketing lora verify --config configs/marketing_lora.yaml --run-id qwen-synthetic-demo
+```
+
+适配器输出在 `runs/marketing-lora/qwen-synthetic-demo/adapter/`。合成轨迹只适合工程试验；真实 WorkBuddy 训练需要获授权、脱敏且经人工复核的逐回合目标动作，仅有爬虫帖子不能直接作为监督微调标签。训练后，基础模型与适配器还应在同一推理栈、同一工具和同一留出组上做 A/B/C/D 对照。详见[本机实现状态](docs/marketing-rsi/implementation-status.md)和[数据契约](data/marketing/README.md)。
 
 ## 项目结构
 
 ```text
 medicalrsi/marketing/       营销数据、工具、Solver、评分、技能与分析流程
 medicalrsi/marketing/lora/  营销适配器数据准备、训练和对照评测
-configs/marketing_*.yaml   本地 Gemma 推理与 LoRA 试验配置
+medicalrsi/marketing/web/   本地聊天界面与只读问答服务
+configs/marketing_*.yaml   本地 Gemma 推理与 Qwen LoRA 试验配置
 data/marketing/README.md   爬虫快照需要遵守的数据契约
 docs/marketing-rsi/        需求、架构、企业落地评估与本机验证记录
 tests/marketing/           营销流程的自动测试

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ def source_fingerprint() -> str:
     return digest({path.relative_to(root).as_posix(): file_sha(path) for path in paths})
 
 
-def run_manifest(config: dict[str, Any], dataset: Dataset, backend: Any) -> dict[str, Any]:
+def run_manifest(config: dict[str, Any], dataset: Dataset, backend: Any, *, reviewed_feedback_sha: str | None = None) -> dict[str, Any]:
     """Bind data, model, prompts, tools, budgets and source to a run ID."""
     identity = backend.identity()
     base = {
@@ -31,6 +32,8 @@ def run_manifest(config: dict[str, Any], dataset: Dataset, backend: Any) -> dict
         "config": config, "model": identity, "marketing_source_sha": source_fingerprint(),
         "baseline_skill_sha": digest(resource_json("baseline_skill.json")),
     }
+    if reviewed_feedback_sha is not None:
+        base["reviewed_feedback_sha"] = reviewed_feedback_sha
     return {"schema_version": 1, "experiment": "skill-ab", "backend": backend.name, "base_fp": digest(base), "inputs": base, "stage": "planned"}
 
 
@@ -98,12 +101,40 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     tmp.replace(path)
 
 
-def improve_run(config: dict[str, Any], dataset: Dataset, backend: Any, run_dir: Path, *, resume: bool = False) -> dict[str, Any]:
+def improve_run(config: dict[str, Any], dataset: Dataset, backend: Any, run_dir: Path, *, resume: bool = False, reviewed_feedback: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Run feedback improvement without reading the holdout answers."""
     if any(case["case_id"] in dataset.gold for case in dataset.cases_for("holdout")):
         raise ContractError("improve must not load holdout answers")
-    manifest = run_manifest(config, dataset, backend)
+    if any(config["improvement"].get(key, 0) < 1 for key in ("rounds", "candidates", "max_feedback_items")):
+        raise ContractError("improvement rounds, candidates and feedback capacity must be positive")
+    dataset_sha = file_sha(dataset.root / "dataset.json")
+    if reviewed_feedback is not None and (
+        len({row.get("feedback_id") for row in reviewed_feedback}) != len(reviewed_feedback)
+        or any(
+            row.get("source_dataset_sha") == dataset_sha
+            or row.get("task_type") not in {"trend", "version", "claim"}
+            or not row.get("feedback_id")
+            or row.get("review_status") != "approved"
+            or row.get("review_target") != "skill"
+            or not row.get("reviewed_at_utc")
+            for row in reviewed_feedback
+        )
+    ):
+        raise ContractError("reviewed chat feedback must be structured and separate from the evaluation dataset")
+    external_per_round = max(1, config["improvement"]["max_feedback_items"] // 2)
+    external_capacity = external_per_round * config["improvement"]["rounds"]
+    if len(reviewed_feedback or []) > external_capacity:
+        raise ContractError(f"too many reviewed corrections for one run; maximum {external_capacity}")
+    feedback_bytes = b"".join(canonical_bytes(row) for row in reviewed_feedback) if reviewed_feedback is not None else None
+    reviewed_sha = hashlib.sha256(feedback_bytes).hexdigest() if feedback_bytes is not None else None
+    manifest = run_manifest(config, dataset, backend, reviewed_feedback_sha=reviewed_sha)
     with RunStore(run_dir, manifest, resume=resume) as store:
+        if feedback_bytes is not None:
+            feedback_path = run_dir / "reviewed_feedback.jsonl"
+            if feedback_path.exists() and feedback_path.read_bytes() != feedback_bytes:
+                raise ContractError("reviewed feedback changed; use a new run ID")
+            if not feedback_path.exists():
+                feedback_path.write_bytes(feedback_bytes)
         frozen_path = run_dir / "frozen_skill.json"
         if frozen_path.exists():
             frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
@@ -118,12 +149,18 @@ def improve_run(config: dict[str, Any], dataset: Dataset, backend: Any, run_dir:
         confirm_seed = config["improvement"]["confirm_seed"]
         _validation(store, dataset, backend, config, current, validation_seed)
         history: list[dict[str, Any]] = []
+        used_feedback_ids: list[str] = []
         for round_number in range(1, config["improvement"]["rounds"] + 1):
             feedback = [_episode(store, dataset, backend, config, case, current, phase="feedback", round_number=round_number, seed=validation_seed) for case in dataset.cases_for("feedback")]
-            items = _feedback_items(feedback, dataset, config["improvement"]["max_feedback_items"])
+            maximum = config["improvement"]["max_feedback_items"]
+            start = (round_number - 1) * external_per_round
+            external = (reviewed_feedback or [])[start:start + external_per_round]
+            remaining = maximum - len(external)
+            items = external + (_feedback_items(feedback, dataset, remaining) if remaining else [])
             if not items:
                 history.append({"round": round_number, "decision": "no_feedback_failures"})
                 break
+            used_feedback_ids.extend(row["feedback_id"] for row in external)
             incumbent_results = _validation(store, dataset, backend, config, current, validation_seed)
             candidate_options: list[tuple[dict[str, Any], str, str, list[dict[str, Any]]]] = []
             for index in range(config["improvement"]["candidates"]):
@@ -160,7 +197,7 @@ def improve_run(config: dict[str, Any], dataset: Dataset, backend: Any, run_dir:
             current, current_hash = proposed, proposed_hash
             current_version = f"v{round_number}"
             store.save_skill(current_hash, current_version, parent_hash, current)
-        frozen = {"version": current_version, "skill_hash": current_hash, "skill": current, "base_fp": manifest["base_fp"], "history": history}
+        frozen = {"version": current_version, "skill_hash": current_hash, "skill": current, "base_fp": manifest["base_fp"], "history": history, "reviewed_feedback_used_ids": used_feedback_ids}
         write_json(frozen_path, frozen)
         _write_jsonl(run_dir / "candidates.jsonl", store.candidates())
         store.set_meta("frozen_skill_hash", current_hash)

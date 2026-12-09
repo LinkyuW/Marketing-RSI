@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from medicalrsi.marketing.backend import BackendError, OllamaBackend, ReplayBackend
-from medicalrsi.marketing.contracts import ContractError, digest, load_config, resource_json, validate_run_id
+from medicalrsi.marketing.contracts import ContractError, digest, file_sha, load_config, resource_json, validate_run_id
 from medicalrsi.marketing.dataset import build_index, load_dataset
 from medicalrsi.marketing.evaluate import evaluate_run
 from medicalrsi.marketing.fixtures import generate
@@ -72,6 +72,8 @@ def _parser() -> argparse.ArgumentParser:
                 command.add_argument("--skill-run-id")
             if name == "analyze":
                 command.add_argument("--skill-run-id")
+            if name == "improve":
+                command.add_argument("--reviewed-feedback-db", help="include reviewed local chat corrections as Improver input")
     verify = commands.add_parser("verify", help="recompute a completed paired evaluation")
     verify.add_argument("--run-id", required=True)
     verify.add_argument("--expect-backend", choices=["replay", "ollama", "peft"], required=True)
@@ -233,8 +235,29 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         run_dir = Path(config["runs_root"]) / validate_run_id(args.run_id)
         if args.command == "improve":
-            frozen = improve_run(config, dataset, backend, run_dir, resume=args.resume)
-            print(json.dumps({"run_id": args.run_id, "stage": "improved", "frozen_version": frozen["version"], "skill_hash": frozen["skill_hash"]}, ensure_ascii=False))
+            reviewed_feedback = None
+            feedback_store = None
+            if args.reviewed_feedback_db:
+                from medicalrsi.marketing.web.feedback import FeedbackStore
+
+                feedback_store = FeedbackStore(args.reviewed_feedback_db)
+                feedback_snapshot = run_dir / "reviewed_feedback.jsonl"
+                if args.resume and feedback_snapshot.is_file():
+                    reviewed_feedback = [json.loads(line) for line in feedback_snapshot.read_text(encoding="utf-8").splitlines() if line]
+                else:
+                    settings = config["improvement"]
+                    capacity = max(1, settings["max_feedback_items"] // 2) * settings["rounds"]
+                    reviewed_feedback = feedback_store.approved_rsi_items(
+                        exclude_dataset_sha=file_sha(dataset.root / "dataset.json"),
+                        limit=capacity, only_unlinked=True,
+                    )
+                if not reviewed_feedback:
+                    raise ContractError("no unused, reviewed skill corrections from a separate dataset")
+            frozen = improve_run(config, dataset, backend, run_dir, resume=args.resume, reviewed_feedback=reviewed_feedback)
+            used_ids = frozen.get("reviewed_feedback_used_ids", [])
+            if feedback_store is not None:
+                feedback_store.link_experiment(args.run_id, used_ids)
+            print(json.dumps({"run_id": args.run_id, "stage": "improved", "frozen_version": frozen["version"], "skill_hash": frozen["skill_hash"], "reviewed_feedback_selected": len(reviewed_feedback or []), "reviewed_feedback_used": len(used_ids)}, ensure_ascii=False))
             return 0
         metrics = evaluate_run(config, args.dataset, backend, run_dir, resume=args.resume)
         print(json.dumps({"run_id": args.run_id, "stage": "evaluated", "assigned_cases": metrics["assigned_cases"], "A_pass": metrics["arms"]["A"]["passed"], "B_pass": metrics["arms"]["B"]["passed"], "engineering_only": metrics["engineering_only"]}, ensure_ascii=False))

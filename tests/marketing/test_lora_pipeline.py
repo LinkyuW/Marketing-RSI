@@ -57,6 +57,7 @@ def test_four_arm_replay_resume_and_verifier(tmp_path: Path) -> None:
 
 def test_unpinned_model_is_reported_unready() -> None:
     config = load_lora_config("configs/marketing_lora.yaml")
+    config["base_model"]["revision"] = "main"
     status = doctor(config)
     assert not status["ready"]
     assert not status["revisions_pinned"]

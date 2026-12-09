@@ -306,6 +306,45 @@ def generate_sample(profile_path: str | Path, daily_dir: str | Path, as_of: str)
     zone = ZoneInfo(profile["timezone"])
     root = Path(daily_dir)
     created = 0
+    issue_examples = (
+        "打开工作区后偶尔闪退，刚写的待办草稿没有保存；我在桌面端遇到两次。",
+        "登录时报错，输入验证码后又回到登录页；换了浏览器才暂时恢复。",
+        "切换项目时有点卡顿，任务列表要等几秒才出现；希望能看到加载进度。",
+        "整理会议纪要时页面崩溃，重新打开后找不到刚写的摘要。",
+        "手机上打不开同事发来的共享链接，点击后会跳回首页。",
+        "创建任务后页面报错，不过刷新后任务已经出现，我不确定是否重复提交。",
+        "消息提醒点开后明显卡顿，连续查看多个任务时更容易碰到。",
+    )
+    experience_examples = (
+        "我把每周待办放在一个看板，回顾会议行动项方便了一些。",
+        "客户沟通记录和待办放到同一个工作区，交接时少翻几处聊天记录。",
+        "搜索上周的会议纪要比较方便，不过我还在摸索怎样用标签整理。",
+        "团队试着分配任务，负责人和截止日期可以在列表里一起看。",
+        "临时记下的想法可以在周末整理进项目清单，适合我的工作习惯。",
+        "先从个人待办开始用，等团队熟悉流程后再尝试共享清单。",
+        "例会前扫一眼未完成事项，能更快决定今天先跟进什么。",
+    )
+    sharing_examples = (
+        "把会议纪要里的待办整理成清单，给每项写上负责人和日期。",
+        "按项目分组放文档，小范围协作时比较容易找到资料。",
+        "每天看一次任务面板，能早点发现还没推进的事项。",
+        "用标签区分客户需求和内部事项，回头检索会清楚些。",
+        "把例会讨论结果记在同一页面，减少在不同文档之间复制。",
+        "周会前用共享清单收集每个人的进度，再统一讨论。",
+        "把常用流程写成模板，下次可以从已有清单开始。",
+    )
+
+    def search_text(day: date, kind: str) -> str:
+        index = day.toordinal() % 7
+        if kind == "issue":
+            detail = issue_examples[index]
+            return f"WorkBuddy 使用问题：{detail}（合成示例，{day.isoformat()}）"
+        if kind == "experience":
+            detail = experience_examples[index]
+            return f"WorkBuddy 使用体验：{detail}（合成示例，{day.isoformat()}）"
+        detail = sharing_examples[index]
+        return f"WorkBuddy 功能分享：{detail}（合成示例，{day.isoformat()}）"
+
     for offset in range(profile["window_days"] * 2, 0, -1):
         day = report_date - timedelta(days=offset)
         noon = datetime.combine(day, time(12), tzinfo=zone)
@@ -313,8 +352,8 @@ def generate_sample(profile_path: str | Path, daily_dir: str | Path, as_of: str)
         samples = {
             "account": [{"note_id": official_id, "published_at_utc": _stamp(noon), "text": f"WorkBuddy 官方功能说明 {day.isoformat()}", "source_url": None, "is_official": True, "engagement": {"likes": 10, "comments": 2, "collects": 1}}],
             "search": [
-                {"note_id": f"SYN-WB-S-{day:%Y%m%d}-0", "published_at_utc": _stamp(noon + timedelta(hours=1)), "text": f"WorkBuddy {'闪退' if offset % 2 else '使用体验'} {day.isoformat()}", "source_url": None, "is_official": False},
-                {"note_id": f"SYN-WB-S-{day:%Y%m%d}-1", "published_at_utc": _stamp(noon + timedelta(hours=2)), "text": f"WorkBuddy 功能分享 {day.isoformat()}", "source_url": None, "is_official": False},
+                {"note_id": f"SYN-WB-S-{day:%Y%m%d}-0", "published_at_utc": _stamp(noon + timedelta(hours=1)), "text": search_text(day, "issue" if offset % 2 else "experience"), "source_url": None, "is_official": False},
+                {"note_id": f"SYN-WB-S-{day:%Y%m%d}-1", "published_at_utc": _stamp(noon + timedelta(hours=2)), "text": search_text(day, "sharing"), "source_url": None, "is_official": False},
                 {"note_id": official_id, "published_at_utc": _stamp(noon), "text": f"WorkBuddy 官方功能说明 {day.isoformat()}", "source_url": None, "is_official": True},
             ],
         }
@@ -322,7 +361,7 @@ def generate_sample(profile_path: str | Path, daily_dir: str | Path, as_of: str)
             yesterday = day - timedelta(days=1)
             previous_noon = datetime.combine(yesterday, time(12), tzinfo=zone)
             samples["account"].append({"note_id": f"SYN-WB-A-{yesterday:%Y%m%d}", "published_at_utc": _stamp(previous_noon), "text": f"WorkBuddy 官方功能说明 {yesterday.isoformat()}", "source_url": None, "is_official": True, "engagement": {"likes": 10, "comments": 2, "collects": 1}})
-            samples["search"].append({"note_id": f"SYN-WB-S-{yesterday:%Y%m%d}-1", "published_at_utc": _stamp(previous_noon + timedelta(hours=2)), "text": f"WorkBuddy 功能分享 {yesterday.isoformat()}", "source_url": None, "is_official": False})
+            samples["search"].append({"note_id": f"SYN-WB-S-{yesterday:%Y%m%d}-1", "published_at_utc": _stamp(previous_noon + timedelta(hours=2)), "text": search_text(yesterday, "sharing"), "source_url": None, "is_official": False})
         for channel in CHANNELS:
             meta = {"schema_version": 1, "date": day.isoformat(), "channel": channel, "query_id": profile[f"{channel}_query_id"], "status": "complete", "source_kind": "synthetic", "collected_at_utc": _stamp(datetime.combine(day, time(23, 30), tzinfo=zone)), "rows": len(samples[channel])}
             files = {f"{day}.meta.json": canonical_bytes(meta), f"{day}.jsonl": _lines(samples[channel])}

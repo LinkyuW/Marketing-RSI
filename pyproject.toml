@@ -43,9 +43,10 @@ gpu = [
 [project.scripts]
 medicalrsi = "medicalrsi.cli:main"
 marketingrsi = "medicalrsi.marketing.cli:main"
+marketingchat = "medicalrsi.marketing.web.server:main"
 
 [tool.setuptools.packages.find]
 include = ["medicalrsi*"]
 
 [tool.setuptools.package-data]
-"medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE", "marketing/resources/*.json", "marketing/resources/*.txt"]
+"medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE", "marketing/resources/*.json", "marketing/resources/*.txt", "marketing/web/static/*.html", "marketing/web/static/*.css", "marketing/web/static/*.js", "marketing/web/static/*.svg"]
