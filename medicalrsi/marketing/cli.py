@@ -34,6 +34,28 @@ def _parser() -> argparse.ArgumentParser:
     fixture = commands.add_parser("fixtures", help="generate or verify the deterministic synthetic benchmark")
     fixture.add_argument("--out", required=True)
     fixture.add_argument("--seed", type=int, default=20261208)
+    daily = commands.add_parser("daily", help="prepare WorkBuddy Xiaohongshu daily exports for review")
+    daily_commands = daily.add_subparsers(dest="daily_command", required=True)
+    for name in ("sample", "snapshot"):
+        command = daily_commands.add_parser(name)
+        command.add_argument("--profile", default="configs/workbuddy_xhs.yaml")
+        command.add_argument("--daily-dir", required=True)
+        command.add_argument("--as-of", required=True, help="local report date YYYY-MM-DD")
+        if name == "snapshot":
+            command.add_argument("--out", required=True)
+    daily_ingest = daily_commands.add_parser("ingest", help="archive one day's account and search crawler exports")
+    daily_ingest.add_argument("--profile", default="configs/workbuddy_xhs.yaml")
+    daily_ingest.add_argument("--daily-dir", required=True)
+    daily_ingest.add_argument("--date", required=True, help="local collection date YYYY-MM-DD")
+    daily_ingest.add_argument("--account", help="official account JSONL export")
+    daily_ingest.add_argument("--search", help="WorkBuddy keyword search JSONL export")
+    daily_ingest.add_argument("--account-status", choices=["complete", "partial"], default="complete")
+    daily_ingest.add_argument("--search-status", choices=["complete", "partial"], default="complete")
+    daily_ingest.add_argument("--collected-at-utc", help="UTC collection timestamp; defaults to now")
+    daily_report = daily_commands.add_parser("report")
+    daily_report.add_argument("--snapshot", required=True)
+    daily_report.add_argument("--run-dir", required=True)
+    daily_report.add_argument("--out", required=True)
     for name in ("doctor", "improve", "evaluate", "analyze"):
         command = commands.add_parser(name)
         command.add_argument("--config", required=True)
@@ -99,6 +121,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "fixtures":
             manifest = generate(args.out, args.seed)
             print(json.dumps({"dataset_id": manifest["dataset_id"], "files": len(manifest["files"]), "groups": 20, "cases": 60}, ensure_ascii=False))
+            return 0
+        if args.command == "daily":
+            from medicalrsi.marketing.daily import build_snapshot, generate_sample, ingest_day, render_report
+            if args.daily_command == "report":
+                result = render_report(args.snapshot, args.run_dir, args.out)
+            elif args.daily_command == "sample":
+                result = generate_sample(args.profile, args.daily_dir, args.as_of)
+            elif args.daily_command == "ingest":
+                result = ingest_day(args.profile, args.daily_dir, args.date, args.account, args.search, account_status=args.account_status, search_status=args.search_status, collected_at_utc=args.collected_at_utc)
+            else:
+                result = build_snapshot(args.profile, args.daily_dir, args.as_of, args.out)
+            print(json.dumps(result, ensure_ascii=False))
             return 0
         if args.command == "lora":
             from medicalrsi.marketing.contracts import read_json

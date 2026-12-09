@@ -236,7 +236,7 @@ def build_index(dataset: Dataset) -> Path:
     if path.exists():
         try:
             with sqlite3.connect(path) as db:
-                if db.execute("SELECT value FROM meta WHERE key='dataset_digest'").fetchone() == (digest,):
+                if db.execute("SELECT value FROM meta WHERE key='dataset_digest'").fetchone() == (digest,) and db.execute("SELECT value FROM meta WHERE key='index_version'").fetchone() == ("2",):
                     return path
         except sqlite3.DatabaseError:
             pass
@@ -254,21 +254,22 @@ def build_index(dataset: Dataset) -> Path:
     with sqlite3.connect(path) as db:
         db.executescript("""
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE posts (post_id TEXT PRIMARY KEY, group_id TEXT, platform TEXT, thread_id TEXT, posted_at_utc TEXT, text TEXT, product_id TEXT, topic_id TEXT, version_id TEXT, canonical_id TEXT);
+            CREATE TABLE posts (post_id TEXT PRIMARY KEY, group_id TEXT, platform TEXT, thread_id TEXT, posted_at_utc TEXT, text TEXT, product_id TEXT, topic_id TEXT, version_id TEXT, canonical_id TEXT, source_url TEXT);
             CREATE TABLE claims (claim_id TEXT PRIMARY KEY, group_id TEXT, product_id TEXT, claim_field TEXT, kind TEXT, revision INTEGER, published_at_utc TEXT, expires_at_utc TEXT, normalized_value TEXT, excerpt TEXT);
             CREATE INDEX idx_posts_scope ON posts(group_id, product_id, platform, posted_at_utc);
             CREATE INDEX idx_claims_scope ON claims(group_id, product_id, claim_field, kind);
         """)
         db.execute("INSERT INTO meta VALUES (?,?)", ("dataset_digest", digest))
+        db.execute("INSERT INTO meta VALUES (?,?)", ("index_version", "2"))
         for row in sorted(dataset.posts, key=lambda r: r["post_id"]):
             product_id = _product_for(row["text"], dataset.catalog)
             normalized = normalize(row["text"])
             topics = [topic["topic_id"] for topic in dataset.catalog["topics"] if any(normalize(term) in normalized for term in topic["terms"])]
             topic_id = topics[0] if len(topics) == 1 else None
             canonical_id = f"{row['group_id']}:{normalize(roots[root_post(row)]['text'])}"
-            db.execute("INSERT INTO posts VALUES (?,?,?,?,?,?,?,?,?,?)", (
+            db.execute("INSERT INTO posts VALUES (?,?,?,?,?,?,?,?,?,?,?)", (
                 row["post_id"], row["group_id"], row["platform"], row["thread_id"], row["posted_at_utc"], row["text"], product_id, topic_id,
-                _version_for(row.get("version_text"), product_id, dataset.catalog), canonical_id,
+                _version_for(row.get("version_text"), product_id, dataset.catalog), canonical_id, row.get("source_url"),
             ))
         for row in sorted(dataset.claims, key=lambda r: r["claim_id"]):
             db.execute("INSERT INTO claims VALUES (?,?,?,?,?,?,?,?,?,?)", (

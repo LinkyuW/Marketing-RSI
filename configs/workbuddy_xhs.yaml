@@ -1,0 +1,12 @@
+schema_version: 1
+product_id: workbuddy
+product_aliases: [WorkBuddy]
+official_account_id: 69b82bc0000000003202c526
+search_keyword: WorkBuddy
+account_query_id: workbuddy-account-v1
+search_query_id: workbuddy-search-v1
+timezone: Asia/Shanghai
+window_days: 7
+topic_id: usage_issue
+# Starter screening words only; review these against real WorkBuddy posts before interpreting rates.
+topic_terms: [打不开, 闪退, 报错, 卡顿, 崩溃, 无法登录, 不能用, bug]

@@ -40,7 +40,7 @@ class ToolRunner:
         bounds = self.case["windows"][window]
         platforms = self.case["allowed_platforms"]
         placeholders = ",".join("?" for _ in platforms)
-        query = f"SELECT post_id, platform, posted_at_utc, text, topic_id, version_id, canonical_id FROM posts WHERE group_id=? AND product_id=? AND platform IN ({placeholders}) AND posted_at_utc>=? AND posted_at_utc<? AND posted_at_utc<=? ORDER BY posted_at_utc, post_id"
+        query = f"SELECT post_id, platform, posted_at_utc, text, topic_id, version_id, canonical_id, source_url FROM posts WHERE group_id=? AND product_id=? AND platform IN ({placeholders}) AND posted_at_utc>=? AND posted_at_utc<? AND posted_at_utc<=? ORDER BY posted_at_utc, post_id"
         params = [self.case["group_id"], self.case["product_id"], *platforms, bounds["start"], bounds["end"], self.case["as_of_utc"]]
         with self._open() as db:
             rows = [dict(row) for row in db.execute(query, params)]
@@ -102,7 +102,7 @@ class ToolRunner:
             else:
                 selected = issue_rows[:limit]
             return {"window": window, "coverage": "complete", "items": [
-                {"post_id": row["post_id"], "platform": row["platform"], "posted_at_utc": row["posted_at_utc"], "version_id": row["version_id"], "excerpt": row["text"][:160]}
+                {"post_id": row["post_id"], "platform": row["platform"], "posted_at_utc": row["posted_at_utc"], "version_id": row["version_id"], "source_url": row["source_url"], "excerpt": row["text"][:160]}
                 for row in selected
             ]}
         if name == "read_claims":

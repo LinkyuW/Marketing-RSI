@@ -59,7 +59,7 @@ flowchart LR
 |---|---|---:|---|
 | 实际模型推理 | Ollama `gemma4:26b`，18 道合成反馈题 | 18/18 | 用于调通工具协议与输出格式 |
 | 实际模型推理 | 同一模型，10 个独立活动组的 30 道合成留出题 | **30/30** | 趋势、版本、条款各 10 道；累计约 94 秒，中位每题约 2.95 秒 |
-| 自动测试 | Python 测试 | **11/11** | 覆盖数据契约、只读范围、证据约束、续跑、复算及实验流程 |
+| 自动测试 | Python 测试 | **15/15** | 覆盖数据契约、只读范围、证据约束、续跑、复算、WorkBuddy 导入及实验流程 |
 | 技能 A/B 工程回放 | 30 道合成留出题，预设脚本后端 | 26/30 → 30/30 | 验证技能选择和配对评测流程，**不是模型提升** |
 | LoRA 四臂工程回放 | A/B/C/D 各 30 条，预设脚本后端 | 120 条终态 | 验证记录与复算，**C/D 没有加载训练权重** |
 
@@ -94,6 +94,21 @@ Ollama 应运行在配置中的 `http://127.0.0.1:11434`，且已安装 `gemma4:
 ```
 
 完整的技能 `improve → evaluate → verify` 命令和数据格式见[运行说明](docs/marketing-rsi/gemma4-local.md)与[数据契约](data/marketing/README.md)。
+
+## WorkBuddy · 小红书样例
+
+`configs/workbuddy_xhs.yaml` 将产品固定为 WorkBuddy，官方账号固定为 [`69b82bc0000000003202c526`](https://www.xiaohongshu.com/user/profile/69b82bc0000000003202c526)，搜索词固定为 `WorkBuddy`。账号笔记用于官方内容归档；搜索结果中的官方笔记会排除，不进入用户反馈分母。每日文件按**采集日期**归档，旧笔记再次出现时按笔记 ID 去重。
+
+先用合成数据检查完整流程，不需要小红书账号：
+
+```powershell
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily sample --daily-dir data/marketing/generated/workbuddy-example --as-of 2026-12-09
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily snapshot --daily-dir data/marketing/generated/workbuddy-example --as-of 2026-12-09 --out data/marketing/generated/workbuddy-snapshot
+.\.venv\Scripts\python.exe -m medicalrsi.marketing analyze --config configs/marketing_voc.yaml --dataset data/marketing/generated/workbuddy-snapshot --backend replay --run-id workbuddy-example
+.\.venv\Scripts\python.exe -m medicalrsi.marketing daily report --snapshot data/marketing/generated/workbuddy-snapshot --run-dir runs/marketing-analysis/workbuddy-example --out data/marketing/generated/workbuddy-report.md
+```
+
+真实采集工具导出两份 JSONL 后，用 `daily ingest` 存入 Git 忽略的 `data/marketing/private/`；字段与命令见[数据契约](data/marketing/README.md)。一次采集只形成样例，**不能推断 7 天趋势或全站口碑**。搜索页的排序、翻页与返回上限必须随采集记录复核；真实文本和登录状态不会提交到仓库。当前仓库提供采集后的导入、去重、快照和日报链路，尚未提供经过真实页面验证的自动爬虫。
 
 ## 营销 LoRA
 
