@@ -1,0 +1,13 @@
+services:
+  harness-server:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - HARNESS_LLM_BASE_URL=${HARNESS_LLM_BASE_URL:-https://api.openai.com/v1}
+      - HARNESS_LLM_API_KEY=${HARNESS_LLM_API_KEY:-}
+      - HARNESS_LLM_MODEL=${HARNESS_LLM_MODEL:-gpt-4o-mini}
+    volumes:
+      - ./data:/app/data
+      - ./runs:/app/runs
+    restart: unless-stopped

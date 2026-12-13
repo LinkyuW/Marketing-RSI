@@ -15,3 +15,8 @@ data/medagentbench/fhir_snapshot/
 .pytest_cache/
 /dist/
 /build/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+/data/harness_demo/
+

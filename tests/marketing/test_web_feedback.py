@@ -105,7 +105,7 @@ def test_reviewed_correction_is_snapshotted_and_verified(tmp_path: Path) -> None
 
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-    chat = MarketingChatService(benchmark, config_path, "configs/marketing_lora.yaml", feedback_db=feedback.path, skill_run_id="reviewed")
+    chat = MarketingChatService(benchmark, config_path, feedback_db=feedback.path, skill_run_id="reviewed")
     assert chat.skill_hash == frozen["skill_hash"]
     assert chat.skill_info["engineering_only"] is True
     chat.ollama = ReplayBackend(dataset)

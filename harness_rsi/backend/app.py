@@ -1,0 +1,881 @@
+"""FastAPI Control Plane & Data Plane gateway for Marketing-RSI v2."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import time
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import uvicorn
+import yaml
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
+from pydantic import BaseModel, ConfigDict, Field
+
+from harness_rsi.backend.db import ControlPlaneDB
+from harness_rsi.backend.metrics import MetricsRegistry
+from harness_rsi.backend.registry import HarnessRegistry
+from harness_rsi.backend.router import TrafficRouter
+from harness_rsi.backend.worker import EvolutionWorker
+from harness_rsi.holdout import evaluate_holdout, verify_holdout_run
+from harness_rsi.providers import LLMProvider, ProviderError, build_provider
+from harness_rsi.runtime import HarnessAgentRuntime
+from harness_rsi.traces import FailureMiner
+from medicalrsi.marketing.contracts import ContractError
+from medicalrsi.marketing.dataset import Dataset, load_dataset, normalize
+from medicalrsi.marketing.fixtures import generate
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+TREND_KW = ("趋势", "上升", "下降", "变化", "占比", "环比", "trend")
+VERSION_KW = ("版本", "哪个版本", "version")
+CLAIM_KW = ("宣传", "文案", "条款", "承诺", "一致", "claim", "warranty")
+
+CHAT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "answer": {"type": "string"},
+        "citations": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+        "follow_up": {"type": "string"},
+    },
+    "required": ["answer", "citations", "follow_up"],
+    "additionalProperties": False,
+}
+
+
+def default_provider_config() -> dict[str, Any]:
+    return {
+        "model": {
+            "name": os.environ.get("HARNESS_OLLAMA_MODEL", "gemma4:26b"),
+            "base_url": os.environ.get("HARNESS_OLLAMA_URL", "http://127.0.0.1:11434"),
+            "temperature": 0.0,
+            "num_ctx": 16384,
+            "num_predict": 2048,
+        },
+        "openai": {
+            "base_url": os.environ.get("HARNESS_LLM_BASE_URL", "https://api.openai.com/v1"),
+            "api_key": os.environ.get("HARNESS_LLM_API_KEY", ""),
+            "model": os.environ.get("HARNESS_LLM_MODEL", "gpt-4o-mini"),
+            "temperature": 0.0,
+            "max_retries": 2,
+        },
+        "limits": {
+            "max_model_calls": 10,
+            "max_tool_calls": 6,
+            "episode_seconds": 30,
+        },
+        "gate": {
+            "min_pass_gain": 1,
+            "max_p95_latency_ms": 15000,
+            "max_avg_tokens": 16000,
+        },
+    }
+
+
+@dataclass
+class AppSettings:
+    dataset_root: Path = Path("data/harness_demo/synthetic-v1")
+    db_path: Path = Path("runs/harness_control_plane.sqlite")
+    runs_root: Path = Path("runs/harness_rsi")
+    provider_name: str = "replay"
+    provider_config: dict[str, Any] = field(default_factory=default_provider_config)
+    auto_init_demo: bool = True
+
+
+# ---------- Request Schemas ----------
+
+
+class DiagnoseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str | None = None
+    task_type: Literal["trend", "version", "claim"] | None = None
+    sticky_key: str | None = None
+    version_id: str | None = None
+    seed: int = 11
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=2000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=12)
+    sticky_key: str | None = None
+    version_id: str | None = None
+
+
+class OpenAIChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str = "active"
+    messages: list[dict[str, Any]] = Field(min_length=1)
+    user: str | None = None
+
+
+class PromoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: str
+    clear_canary: bool = True
+
+
+class RollbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_version_id: str | None = None
+
+
+class RoutingUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stable_version_id: str | None = None
+    canary_version_id: str | None = None
+    canary_weight: int | None = Field(default=None, ge=0, le=100)
+    shadow_version_id: str | None = None
+    breaker_enabled: bool | None = None
+    breaker_window: int | None = Field(default=None, ge=1, le=200)
+    breaker_min_samples: int | None = Field(default=None, ge=1, le=100)
+    breaker_p0_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    breaker_failure_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class FeedbackCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt_id: str
+    category: Literal["count", "evidence", "scope", "action", "other"]
+    issue: str = Field(min_length=3, max_length=600)
+    correction: str = Field(min_length=1, max_length=1500)
+
+
+class FeedbackReviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"]
+    target: Literal["harness", "skill", "data", "tool"] | None = None
+
+
+class EvolutionJobCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy: Literal["meta_harness", "gepa_pareto", "harness2_ppc"] = "meta_harness"
+    provider_name: Literal["replay", "ollama", "openai"] | None = None
+    base_version_id: str | None = None
+    rounds: int = Field(default=1, ge=1, le=5)
+    candidates_per_round: int = Field(default=3, ge=1, le=6)
+    auto_promote: bool = False
+    canary_weight_on_accept: int = Field(default=0, ge=0, le=100)
+
+
+class MineRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+def _detect_intent(text: str) -> str | None:
+    low = text.lower()
+    if any(k in low for k in TREND_KW):
+        return "trend"
+    if any(k in low for k in VERSION_KW):
+        return "version"
+    if any(k in low for k in CLAIM_KW):
+        return "claim"
+    return None
+
+
+def _pick_case(dataset: Dataset, case_id: str | None, task_type: str | None) -> dict[str, Any]:
+    # Never serve holdout truth; default serving routes across non-holdout cases
+    non_holdout_groups = set(dataset.split.get("feedback", [])) | set(dataset.split.get("validation", []))
+    pool = [c for c in dataset.cases if c["group_id"] in non_holdout_groups] or list(dataset.cases)
+    if case_id:
+        for case in dataset.cases:
+            if case["case_id"] == case_id:
+                return case
+        raise ContractError(f"unknown case_id: {case_id}")
+    if task_type:
+        for case in pool:
+            if case["task_type"] == task_type:
+                return case
+        raise ContractError(f"no case found for task_type={task_type}")
+    return pool[0]
+
+
+def _retrieve_posts(dataset: Dataset, query: str, top_k: int) -> list[dict[str, Any]]:
+    terms = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2}", normalize(query)))
+    ranked = []
+    for post in dataset.posts:
+        post_terms = set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2}", normalize(post["text"])))
+        overlap = len(terms & post_terms)
+        ranked.append((overlap, post["posted_at_utc"], post["post_id"], post))
+    ranked.sort(key=lambda r: (-r[0], r[1], r[2]))
+    hits = [r[3] for r in ranked if r[0] > 0]
+    return (hits or [r[3] for r in ranked])[: max(1, top_k)]
+
+
+def _format_case_answer_prose(task_type: str, result: dict[str, Any]) -> str:
+    ans = result.get("answer")
+    if not ans:
+        return f"任务执行未完成（status={result['status']}），已记录回执 {result['receipt_id']}。"
+    f = ans["findings"]
+    if task_type == "trend":
+        ref, cur = f["reference"], f["current"]
+        if ans["status"] != "ok" or f.get("delta_bp") is None:
+            return "当前窗口采集覆盖不足，无法可靠判断趋势变化（insufficient_data）。"
+        delta_pp = f["delta_bp"] / 100.0
+        direction = {"up": "上升", "down": "下降", "flat": "持平"}.get(f["direction"], "未知")
+        return (
+            f"对照期 {ref['issue_posts']}/{ref['total_posts']}（{ref['share_bp'] / 100:.1f}%），"
+            f"当期 {cur['issue_posts']}/{cur['total_posts']}（{cur['share_bp'] / 100:.1f}%），"
+            f"趋势{direction} {abs(delta_pp):.2f} 个百分点。"
+        )
+    if task_type == "version":
+        buckets = "、".join(f"{b['version_id']}={b['count']}" for b in f["by_version"]) or "无已知版本"
+        return f"当期问题总计 {f['issue_posts']} 条（{buckets}；未知版本 {f['unknown_count']} 条）。"
+    verdict = {"consistent": "一致", "conflict": "存在冲突", "unknown": "资料不足"}.get(f["consistency"], f["consistency"])
+    return f"宣传文案与条款核对结果：{verdict}（creative={f['creative_value']}, terms={f['terms_value']}）。"
+
+
+def create_app(settings: AppSettings | None = None) -> FastAPI:
+    cfg = settings or AppSettings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if cfg.auto_init_demo and not (cfg.dataset_root / "dataset.json").is_file():
+            generate(cfg.dataset_root, 20261208)
+        dataset = load_dataset(cfg.dataset_root, include_holdout_gold=False)
+        db = ControlPlaneDB(cfg.db_path)
+        metrics = MetricsRegistry()
+        registry = HarnessRegistry(db, metrics)
+        runtime = HarnessAgentRuntime(cfg.provider_config.get("limits"))
+        provider: LLMProvider = build_provider(cfg.provider_name, cfg.provider_config, dataset)
+        router = TrafficRouter(db, registry, metrics, runtime)
+        worker = EvolutionWorker(
+            db=db,
+            registry=registry,
+            metrics=metrics,
+            dataset_root=cfg.dataset_root,
+            runs_root=cfg.runs_root,
+            provider_config=cfg.provider_config,
+        )
+        metrics.set_gauge("harness_active_regression_cases", float(len(db.list_regression_cases())))
+        await worker.start()
+
+        app.state.settings = cfg
+        app.state.dataset = dataset
+        app.state.db = db
+        app.state.metrics = metrics
+        app.state.registry = registry
+        app.state.runtime = runtime
+        app.state.provider = provider
+        app.state.router = router
+        app.state.worker = worker
+        try:
+            yield
+        finally:
+            await worker.stop()
+            db.close()
+
+    app = FastAPI(
+        title="Marketing-RSI v2 Control Plane & Agent Gateway",
+        version="2.0.0",
+        description="Harness Recursive Self-Improvement Backend (Zero-LoRA)",
+        lifespan=lifespan,
+    )
+
+    @app.middleware("http")
+    async def request_context_middleware(request: Request, call_next):
+        req_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex
+        request.state.request_id = req_id
+        started = time.monotonic()
+        response = await call_next(request)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        response.headers["X-Request-Id"] = req_id
+        response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+        return response
+
+    # ---------- Health & Metrics ----------
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz")
+    def readyz(request: Request) -> dict[str, Any]:
+        st = request.app.state
+        routing = st.router.get_routing()
+        return {
+            "status": "ready",
+            "dataset_id": st.dataset.manifest["dataset_id"],
+            "provider": st.provider.name,
+            "stable_version_id": routing["stable_version_id"],
+            "canary_version_id": routing["canary_version_id"],
+            "canary_weight": routing["canary_weight"],
+        }
+
+    @app.get("/metrics")
+    def prometheus_metrics(request: Request) -> PlainTextResponse:
+        text = request.app.state.metrics.render_prometheus()
+        return PlainTextResponse(text, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    # ---------- Static Control Console ----------
+
+    @app.get("/")
+    def console_index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
+
+    @app.get("/static/app.css")
+    def console_css() -> FileResponse:
+        return FileResponse(STATIC_DIR / "app.css", media_type="text/css; charset=utf-8")
+
+    @app.get("/static/app.js")
+    def console_js() -> FileResponse:
+        return FileResponse(STATIC_DIR / "app.js", media_type="text/javascript; charset=utf-8")
+
+    # ---------- Data Plane: Diagnose, Chat, OpenAI Gateway ----------
+
+    @app.post("/api/v1/diagnose")
+    def api_diagnose(body: DiagnoseRequest, request: Request) -> JSONResponse:
+        st = request.app.state
+        try:
+            case = _pick_case(st.dataset, body.case_id, body.task_type)
+            result = st.router.execute_case(
+                dataset=st.dataset,
+                case=case,
+                provider=st.provider,
+                request_id=request.state.request_id,
+                endpoint="/api/v1/diagnose",
+                request_payload=body.model_dump(mode="json"),
+                sticky_key=body.sticky_key,
+                pinned_version_id=body.version_id,
+                seed=body.seed,
+                limits=cfg.provider_config.get("limits"),
+            )
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        headers = {
+            "X-Harness-Receipt-Id": result["receipt_id"],
+            "X-Harness-Version": result["version_id"],
+            "X-Harness-Route-Bucket": result["route_bucket"],
+        }
+        return JSONResponse(content=result, headers=headers)
+
+    def _run_chat_turn(
+        st: Any,
+        *,
+        message: str,
+        history: list[dict[str, str]],
+        sticky_key: str | None,
+        pinned_version_id: str | None,
+        request_id: str,
+        endpoint: str,
+        raw_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        intent = _detect_intent(message)
+        if intent in {"trend", "version", "claim"}:
+            case = _pick_case(st.dataset, None, intent)
+            diag = st.router.execute_case(
+                dataset=st.dataset,
+                case=case,
+                provider=st.provider,
+                request_id=request_id,
+                endpoint=endpoint,
+                request_payload=raw_payload,
+                sticky_key=sticky_key,
+                pinned_version_id=pinned_version_id,
+                limits=cfg.provider_config.get("limits"),
+            )
+            prose = _format_case_answer_prose(intent, diag)
+            citations = []
+            if diag.get("answer"):
+                posts_map = {p["post_id"]: p for p in st.dataset.posts}
+                claims_map = {c["claim_id"]: c for c in st.dataset.claims}
+                for ev in diag["answer"].get("evidence", []):
+                    eid = ev["id"]
+                    if eid in posts_map:
+                        citations.append({"id": eid, "kind": "post", "excerpt": posts_map[eid]["text"][:180]})
+                    elif eid in claims_map:
+                        citations.append({"id": eid, "kind": "claim", "excerpt": claims_map[eid]["excerpt"][:180]})
+            return {
+                **diag,
+                "route": "agent",
+                "task_type": intent,
+                "case_id": case["case_id"],
+                "prose": prose,
+                "citations": citations,
+                "follow_up": "如需纠错或查看完整证据链，可使用右侧回执 ID 提交反馈。",
+            }
+
+        decision = st.router.choose_route(sticky_key=sticky_key, pinned_version_id=pinned_version_id)
+        harness = st.registry.get_tree(decision.version_id)
+        top_k = int(harness.context_policy.get("retrieval_top_k", 6))
+        posts = _retrieve_posts(st.dataset, message, top_k)
+        notes = [{"id": p["post_id"], "date": p["posted_at_utc"][:10], "text": p["text"][:300]} for p in posts]
+        sys_msg = (
+            harness.solver_prompt.splitlines()[0]
+            + "\n仅依据给出的本地快照笔记简洁回答用户问题，citations 只填提供过的笔记 ID。"
+        )
+        reply = st.provider.complete(
+            "chat",
+            [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": json.dumps({"question": message, "history": history[-6:], "notes": notes}, ensure_ascii=False)},
+            ],
+            CHAT_SCHEMA,
+            {"timeout": 60, "seed": 17},
+        )
+        receipt_id = uuid.uuid4().hex
+        posts_by_id = {p["post_id"]: p for p in posts}
+        citations = [
+            {"id": cid, "kind": "post", "excerpt": posts_by_id[cid]["text"][:180]}
+            for cid in reply.payload.get("citations", [])
+            if cid in posts_by_id
+        ]
+        response_payload = {
+            "receipt_id": receipt_id,
+            "version_id": decision.version_id,
+            "harness_hash": harness.content_hash(),
+            "route_bucket": decision.route_bucket,
+            "route": "search",
+            "status": "complete",
+            "task_type": None,
+            "prose": reply.payload.get("answer", ""),
+            "citations": citations,
+            "follow_up": reply.payload.get("follow_up", "还想继续查看哪些方面？"),
+            "guardrail_interventions": [],
+            "usage": {
+                "model_calls": 1,
+                "tool_calls": 0,
+                "prompt_tokens": reply.prompt_tokens,
+                "completion_tokens": reply.completion_tokens,
+                "total_tokens": reply.total_tokens,
+                "estimated_cost_usd": reply.estimated_cost_usd,
+                "elapsed_ms": reply.duration_ms,
+            },
+        }
+        st.db.record_receipt(
+            receipt_id=receipt_id,
+            request_id=request_id,
+            endpoint=endpoint,
+            version_id=decision.version_id,
+            harness_hash=harness.content_hash(),
+            route_bucket=decision.route_bucket,
+            task_type=None,
+            case_id=None,
+            status="complete",
+            p0_error=False,
+            guardrail_interventions=0,
+            total_tokens=reply.total_tokens,
+            latency_ms=reply.duration_ms,
+            request_payload=raw_payload,
+            response_payload=response_payload,
+            trace=[{"type": "retrieval", "ids": [p["post_id"] for p in posts]}],
+        )
+        st.metrics.inc(
+            "harness_requests_total",
+            1.0,
+            endpoint=endpoint,
+            version=decision.version_id,
+            bucket=decision.route_bucket,
+            status="complete",
+        )
+        st.metrics.inc("harness_tokens_total", float(reply.total_tokens), version=decision.version_id, kind="total")
+        return response_payload
+
+    @app.post("/api/v1/chat")
+    def api_chat(body: ChatRequest, request: Request) -> JSONResponse:
+        st = request.app.state
+        try:
+            res = _run_chat_turn(
+                st,
+                message=body.message,
+                history=body.history,
+                sticky_key=body.sticky_key,
+                pinned_version_id=body.version_id,
+                request_id=request.state.request_id,
+                endpoint="/api/v1/chat",
+                raw_payload=body.model_dump(mode="json"),
+            )
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return JSONResponse(
+            content=res,
+            headers={
+                "X-Harness-Receipt-Id": res["receipt_id"],
+                "X-Harness-Version": res["version_id"],
+                "X-Harness-Route-Bucket": res["route_bucket"],
+            },
+        )
+
+    @app.post("/v1/chat/completions")
+    def openai_gateway(
+        body: OpenAIChatCompletionRequest,
+        request: Request,
+        x_harness_version: str | None = Header(default=None, alias="X-Harness-Version"),
+    ) -> JSONResponse:
+        st = request.app.state
+        user_msgs = [str(m.get("content", "")) for m in body.messages if m.get("role") == "user"]
+        last_msg = user_msgs[-1] if user_msgs else str(body.messages[-1].get("content", ""))
+        history = [
+            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+            for m in body.messages[:-1]
+            if m.get("role") in {"user", "assistant"}
+        ]
+        try:
+            res = _run_chat_turn(
+                st,
+                message=last_msg,
+                history=history,
+                sticky_key=body.user,
+                pinned_version_id=x_harness_version,
+                request_id=request.state.request_id,
+                endpoint="/v1/chat/completions",
+                raw_payload=body.model_dump(mode="json"),
+            )
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        usage = res.get("usage", {})
+        openai_body = {
+            "id": f"chatcmpl-{res['receipt_id'][:16]}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": f"harness:{res['version_id']}",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": res["prose"],
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": int(usage.get("prompt_tokens", 0)),
+                "completion_tokens": int(usage.get("completion_tokens", 0)),
+                "total_tokens": int(usage.get("total_tokens", 0)),
+            },
+            "harness_metadata": {
+                "receipt_id": res["receipt_id"],
+                "version_id": res["version_id"],
+                "harness_hash": res["harness_hash"],
+                "route_bucket": res["route_bucket"],
+                "citations": res.get("citations", []),
+                "guardrail_interventions": res.get("guardrail_interventions", []),
+            },
+        }
+        return JSONResponse(
+            content=openai_body,
+            headers={
+                "X-Harness-Receipt-Id": res["receipt_id"],
+                "X-Harness-Version": res["version_id"],
+                "X-Harness-Route-Bucket": res["route_bucket"],
+            },
+        )
+
+    # ---------- Receipts ----------
+
+    @app.get("/api/v1/receipts")
+    def list_receipts(request: Request, limit: int = 50, route_bucket: str | None = None) -> dict[str, Any]:
+        items = request.app.state.db.list_receipts(limit=limit, route_bucket=route_bucket)
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/receipts/{receipt_id}")
+    def get_receipt(receipt_id: str, request: Request) -> dict[str, Any]:
+        item = request.app.state.db.get_receipt(receipt_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="receipt not found")
+        return item
+
+    # ---------- Control Plane: Harness Registry ----------
+
+    @app.get("/api/v1/harnesses")
+    def list_harnesses(request: Request) -> dict[str, Any]:
+        items = request.app.state.registry.list_versions()
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/harnesses/{version_id}")
+    def get_harness(version_id: str, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.registry.get_version(version_id)
+        except ContractError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/v1/harnesses/{v1}/diff/{v2}")
+    def diff_harnesses(v1: str, v2: str, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.registry.diff_versions(v1, v2)
+        except ContractError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/harnesses/promote")
+    def promote_harness(body: PromoteRequest, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.registry.promote(body.version_id, clear_canary=body.clear_canary)
+        except ContractError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/v1/harnesses/rollback")
+    def rollback_harness(body: RollbackRequest, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.registry.rollback(body.target_version_id)
+        except ContractError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # ---------- Control Plane: Routing & Circuit Breaker ----------
+
+    @app.get("/api/v1/routing")
+    def get_routing(request: Request) -> dict[str, Any]:
+        return request.app.state.router.get_routing()
+
+    @app.put("/api/v1/routing")
+    def put_routing(body: RoutingUpdateRequest, request: Request) -> dict[str, Any]:
+        updates = body.model_dump(exclude_unset=True)
+        try:
+            return request.app.state.router.update_routing(updates)
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/circuit-breaker/events")
+    def list_breaker_events(request: Request, limit: int = 50) -> dict[str, Any]:
+        items = request.app.state.db.list_circuit_breaker_events(limit=limit)
+        return {"items": items, "count": len(items)}
+
+    # ---------- Feedback & Failure Mining ----------
+
+    @app.post("/api/v1/feedback")
+    def submit_feedback(body: FeedbackCreateRequest, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.db.submit_feedback(
+                receipt_id=body.receipt_id,
+                category=body.category,
+                issue=body.issue,
+                correction=body.correction,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/feedback")
+    def list_feedback(request: Request, limit: int = 100) -> dict[str, Any]:
+        items = request.app.state.db.list_feedback(limit=limit)
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/v1/feedback/{feedback_id}/review")
+    def review_feedback(feedback_id: str, body: FeedbackReviewRequest, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.db.review_feedback(
+                feedback_id=feedback_id,
+                decision=body.decision,
+                target=body.target,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/v1/regression-suite")
+    def list_regression_suite(request: Request) -> dict[str, Any]:
+        items = request.app.state.db.list_regression_cases()
+        return {"items": items, "count": len(items)}
+
+    @app.post("/api/v1/regression-suite/mine")
+    def mine_regression_suite(body: MineRequest, request: Request) -> dict[str, Any]:
+        st = request.app.state
+        holdout_ids = {c["case_id"] for c in st.dataset.cases_for("holdout")}
+        added: list[dict[str, Any]] = []
+
+        for receipt in st.db.failed_receipts(limit=body.limit):
+            cid = receipt.get("case_id")
+            if not cid or cid in holdout_ids:
+                continue
+            codes = [receipt["status"]] if receipt["status"] != "complete" else []
+            if receipt["p0_error"]:
+                codes.append("p0_error")
+            entry = {
+                "case_id": cid,
+                "task_type": receipt.get("task_type") or "trend",
+                "failure_codes": codes or ["runtime_failure"],
+                "origin": "execution_failure",
+                "source_ref": receipt["receipt_id"],
+            }
+            st.db.upsert_regression_case(**entry)
+            added.append(entry)
+
+        approved_fb = st.db.approved_harness_feedback(limit=body.limit)
+        for fb_entry in FailureMiner.mine_from_feedback(approved_fb):
+            st.db.upsert_regression_case(
+                case_id=fb_entry["case_id"],
+                task_type=fb_entry["task_type"],
+                failure_codes=fb_entry["failure_codes"],
+                origin=fb_entry["origin"],
+                source_ref=fb_entry["source_ref"],
+                details={"question": fb_entry.get("question", ""), "correction": fb_entry.get("correction", "")},
+            )
+            added.append(fb_entry)
+
+        suite = st.db.list_regression_cases()
+        st.metrics.set_gauge("harness_active_regression_cases", float(len(suite)))
+        return {"mined_count": len(added), "suite_size": len(suite), "mined": added, "suite": suite}
+
+    # ---------- Async Evolution Jobs + SSE ----------
+
+    @app.post("/api/v1/evolution/jobs")
+    def create_evolution_job(
+        body: EvolutionJobCreateRequest,
+        request: Request,
+        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> JSONResponse:
+        st = request.app.state
+        try:
+            job, created = st.worker.submit_job(
+                strategy=body.strategy,
+                provider_name=body.provider_name or cfg.provider_name,
+                base_version_id=body.base_version_id,
+                rounds=body.rounds,
+                candidates_per_round=body.candidates_per_round,
+                auto_promote=body.auto_promote,
+                canary_weight_on_accept=body.canary_weight_on_accept,
+                idempotency_key=idempotency_key,
+            )
+        except (ContractError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(content={**job, "deduplicated": not created}, status_code=202 if created else 200)
+
+    @app.get("/api/v1/evolution/jobs")
+    def list_evolution_jobs(request: Request, limit: int = 50) -> dict[str, Any]:
+        items = request.app.state.db.list_jobs(limit=limit)
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/evolution/jobs/{job_id}")
+    def get_evolution_job(job_id: str, request: Request) -> dict[str, Any]:
+        job = request.app.state.db.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        events = request.app.state.db.list_job_events(job_id)
+        return {**job, "events": events}
+
+    @app.post("/api/v1/evolution/jobs/{job_id}/cancel")
+    def cancel_evolution_job(job_id: str, request: Request) -> dict[str, Any]:
+        try:
+            return request.app.state.worker.request_cancel(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="job not found") from exc
+
+    @app.get("/api/v1/evolution/jobs/{job_id}/events")
+    async def stream_evolution_events(job_id: str, request: Request) -> StreamingResponse:
+        st = request.app.state
+        if st.db.get_job(job_id) is None:
+            raise HTTPException(status_code=404, detail="job not found")
+
+        async def event_stream():
+            queue = st.worker.subscribe(job_id)
+            try:
+                last_id = 0
+                for row in st.db.list_job_events(job_id):
+                    last_id = row["id"]
+                    yield f"id: {row['id']}\nevent: {row['event_type']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+                    if row["event_type"] in {"completed", "failed", "cancelled"}:
+                        return
+                job_now = st.db.get_job(job_id)
+                if job_now and job_now["status"] in {"succeeded", "failed", "cancelled"}:
+                    return
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        evt = await asyncio.wait_for(queue.get(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        job_now = st.db.get_job(job_id)
+                        if job_now and job_now["status"] in {"succeeded", "failed", "cancelled"}:
+                            for row in st.db.list_job_events(job_id, after_id=last_id):
+                                yield f"id: {row['id']}\nevent: {row['event_type']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+                            break
+                        continue
+                    if evt["id"] <= last_id:
+                        continue
+                    last_id = evt["id"]
+                    yield f"id: {evt['id']}\nevent: {evt['event_type']}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                    if evt["event_type"] in {"completed", "failed", "cancelled"}:
+                        break
+            finally:
+                st.worker.unsubscribe(job_id, queue)
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @app.post("/api/v1/evolution/jobs/{job_id}/evaluate-holdout")
+    def evaluate_job_holdout(job_id: str, request: Request) -> dict[str, Any]:
+        st = request.app.state
+        job = st.db.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if job["status"] != "succeeded":
+            raise HTTPException(status_code=400, detail="evolution job must succeed before holdout evaluation")
+        cand_vid = job.get("produced_version_id") or job["base_version_id"]
+        base_tree = st.registry.get_tree(job["base_version_id"])
+        cand_tree = st.registry.get_tree(cand_vid)
+        holdout_dir = cfg.runs_root / "jobs" / job_id / "holdout"
+        evaluate_holdout(
+            baseline_harness=base_tree,
+            candidate_harness=cand_tree,
+            dataset_root=cfg.dataset_root,
+            provider=st.provider,
+            runtime=st.runtime,
+            out_dir=holdout_dir,
+            bootstrap_samples=100,
+        )
+        verified = verify_holdout_run(holdout_dir, cfg.dataset_root)
+        return {"job_id": job_id, "baseline_version": job["base_version_id"], "candidate_version": cand_vid, "metrics": verified}
+
+    return app
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="harness-server", description="Start the Marketing-RSI v2 Control Plane & Data Plane server")
+    parser.add_argument("--config", default="configs/harness_rsi.yaml")
+    parser.add_argument("--dataset", default="data/harness_demo/synthetic-v1")
+    parser.add_argument("--db", default="runs/harness_control_plane.sqlite")
+    parser.add_argument("--runs-root", default="runs/harness_rsi")
+    parser.add_argument("--provider", choices=["replay", "ollama", "openai"], default="replay")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args(argv)
+
+    provider_cfg = default_provider_config()
+    if Path(args.config).is_file():
+        loaded = yaml.safe_load(Path(args.config).read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            provider_cfg.update(loaded)
+
+    settings = AppSettings(
+        dataset_root=Path(args.dataset),
+        db_path=Path(args.db),
+        runs_root=Path(args.runs_root),
+        provider_name=args.provider,
+        provider_config=provider_cfg,
+    )
+    app = create_app(settings)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())

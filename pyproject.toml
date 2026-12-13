@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "medicalrsi"
-version = "0.1.0"
-description = "MedicalRSI: Medical Recursive Self-Improving Agents via Clinical Model-Harness Co-Evolution"
+version = "0.2.0"
+description = "Marketing-RSI v2: Harness Recursive Self-Improvement & Production Agent Backend"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -21,32 +21,33 @@ marketing = [
   "jsonschema>=4.23,<5",
   "tzdata>=2025.2",
 ]
+backend = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "pydantic>=2.7",
+  "httpx>=0.27",
+  "jsonschema>=4.23,<5",
+  "tzdata>=2025.2",
+]
 marketing-dev = [
   "pytest>=8.3,<9",
 ]
-marketing-train = [
-  "torch>=2.4",
-  "transformers>=4.46,<6",
-  "peft>=0.13,<1",
-  "safetensors>=0.4",
-]
-# training and serving (tested versions)
-gpu = [
-  "torch==2.11.0",
-  "transformers==5.6.0",
-  "peft==0.18.1",
-  "safetensors>=0.7",
-  "vllm==0.25.1",
-  "flash-linear-attention==0.5.2",
+dev = [
+  "pytest>=8.3,<9",
+  "ruff>=0.6",
 ]
 
 [project.scripts]
 medicalrsi = "medicalrsi.cli:main"
 marketingrsi = "medicalrsi.marketing.cli:main"
 marketingchat = "medicalrsi.marketing.web.server:main"
+harness-rsi = "harness_rsi.cli:main"
+harness-server = "harness_rsi.backend.app:cli_main"
 
 [tool.setuptools.packages.find]
-include = ["medicalrsi*"]
+include = ["medicalrsi*", "harness_rsi*"]
 
 [tool.setuptools.package-data]
 "medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE", "marketing/resources/*.json", "marketing/resources/*.txt", "marketing/web/static/*.html", "marketing/web/static/*.css", "marketing/web/static/*.js", "marketing/web/static/*.svg"]
+"harness_rsi" = ["backend/static/*.html", "backend/static/*.css", "backend/static/*.js"]
+

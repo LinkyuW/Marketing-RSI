@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Marketing-RSI v2 · Harness Control Console</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <div>
+        <h1>Marketing-RSI v2 · Harness RSI Control Console</h1>
+        <p id="status-line">正在连接控制面...</p>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="agent">1. VOC Agent & 回执</button>
+      <button class="tab" data-tab="registry">2. Harness 注册表 & Diff</button>
+      <button class="tab" data-tab="evolution">3. 演化任务 (SSE)</button>
+      <button class="tab" data-tab="routing">4. 灰度路由 · 熔断 · 回归集</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- Tab 1: VOC Agent & Receipt Inspector -->
+    <section id="tab-agent" class="panel active">
+      <div class="grid-2">
+        <div class="card">
+          <h2>VOC 诊断对话（Data Plane）</h2>
+          <div class="row">
+            <input id="chat-input" type="text" placeholder="输入问题，例如：使用问题占比有变化吗？或：哪个版本问题最多？" />
+            <button id="chat-send" class="btn primary">发送</button>
+          </div>
+          <div class="row quick-actions">
+            <button class="btn chip" data-q="使用问题占比有变化吗？">趋势诊断 (trend)</button>
+            <button class="btn chip" data-q="哪个版本的使用问题最多？">版本归因 (version)</button>
+            <button class="btn chip" data-q="宣传文案和条款一致吗？">条款核查 (claim)</button>
+          </div>
+          <div id="chat-output" class="output-box">等待查询...</div>
+          <div id="feedback-box" class="feedback-form" hidden>
+            <h3>提交人工纠错（写入闭环队列）</h3>
+            <div class="row">
+              <select id="fb-category">
+                <option value="count">count（计数/分母）</option>
+                <option value="scope">scope（范围/分桶）</option>
+                <option value="evidence">evidence（证据）</option>
+                <option value="action">action（建议动作）</option>
+                <option value="other">other（其他）</option>
+              </select>
+              <input id="fb-issue" type="text" placeholder="问题描述（3-600字）" />
+            </div>
+            <div class="row">
+              <input id="fb-correction" type="text" placeholder="预期正确结论" />
+              <button id="fb-submit" class="btn">提交纠错</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>最近回执 & 护栏审计</h2>
+            <button id="refresh-receipts" class="btn small">刷新</button>
+          </div>
+          <div id="receipts-list" class="list-box">暂无回执</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Harness Registry & Diff Viewer -->
+    <section id="tab-registry" class="panel">
+      <div class="card">
+        <div class="card-head">
+          <h2>6-组件 Harness 版本仓库</h2>
+          <div class="row">
+            <select id="diff-left"></select>
+            <span>→</span>
+            <select id="diff-right"></select>
+            <button id="run-diff" class="btn">查看 Diff</button>
+            <button id="refresh-harnesses" class="btn small">刷新</button>
+          </div>
+        </div>
+        <div id="harness-versions" class="table-wrap"></div>
+        <h3>结构化组件 Diff</h3>
+        <pre id="diff-viewer" class="code-box">选择两个版本对比 6 个组件的变更...</pre>
+      </div>
+    </section>
+
+    <!-- Tab 3: Evolution Jobs -->
+    <section id="tab-evolution" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>启动 Harness RSI 演化任务</h2>
+          <div class="form-grid">
+            <label>演化策略
+              <select id="evo-strategy">
+                <option value="meta_harness">meta_harness (TraceFilesystem 诊断)</option>
+                <option value="gepa_pareto">gepa_pareto (Pareto 多目标压缩)</option>
+                <option value="harness2_ppc">harness2_ppc (PPC + Experience R)</option>
+              </select>
+            </label>
+            <label>基线版本
+              <select id="evo-base"></select>
+            </label>
+            <label>演化轮数
+              <input id="evo-rounds" type="number" min="1" max="5" value="1" />
+            </label>
+            <label>每轮候选数
+              <input id="evo-cands" type="number" min="1" max="6" value="3" />
+            </label>
+          </div>
+          <div class="row" style="margin-top: 12px;">
+            <label class="inline"><input id="evo-auto-promote" type="checkbox" /> 门禁通过后自动全量上线</label>
+            <button id="evo-start" class="btn primary">启动演化任务</button>
+          </div>
+          <h3>任务列表</h3>
+          <div id="jobs-list" class="list-box">暂无任务</div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>实时 SSE 事件流 & 4-Step 门禁报告</h2>
+            <button id="evo-holdout-btn" class="btn small" disabled>运行 Holdout A/B 复算</button>
+          </div>
+          <pre id="sse-log" class="code-box">启动或点击任意任务查看实时流式日志...</pre>
+          <pre id="holdout-box" class="code-box">Holdout 配对评测结果将显示在此处...</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Traffic Routing, Circuit Breaker & Regression Suite -->
+    <section id="tab-routing" class="panel">
+      <div class="grid-2">
+        <div class="card">
+          <h2>金丝雀灰度路由 & 自动熔断器</h2>
+          <div class="form-grid">
+            <label>Stable 版本 <select id="route-stable"></select></label>
+            <label>Canary 版本 <select id="route-canary"></select></label>
+            <label>Canary 流量占比 (<span id="route-weight-val">0</span>%)
+              <input id="route-weight" type="range" min="0" max="100" value="0" />
+            </label>
+            <label>Shadow 影子版本 <select id="route-shadow"></select></label>
+          </div>
+          <div class="row" style="margin-top: 12px;">
+            <button id="save-routing" class="btn primary">更新路由规则</button>
+            <button id="rollback-btn" class="btn danger">一键回滚</button>
+          </div>
+          <h3>熔断事件审计</h3>
+          <div id="breaker-events" class="list-box">无熔断触发记录</div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>失败挖掘 & 回归测试集</h2>
+            <button id="mine-btn" class="btn primary small">一键挖掘失败样本</button>
+          </div>
+          <div id="regression-list" class="list-box">暂无回归用例</div>
+          <h3>人工纠错审核队列</h3>
+          <div id="feedback-queue" class="list-box">暂无待审核纠错</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

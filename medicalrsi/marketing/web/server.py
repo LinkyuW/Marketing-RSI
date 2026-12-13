@@ -150,8 +150,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Open the local MarketingRSI chat experience")
     parser.add_argument("--dataset", default=DEMO_DATASET, help="validated local marketing snapshot")
     parser.add_argument("--config", default="configs/marketing_voc.yaml", help="Ollama model settings")
-    parser.add_argument("--lora-config", default="configs/marketing_lora.yaml", help="local Qwen model settings")
-    parser.add_argument("--adapter-run-id", help="verified marketing LoRA run to expose in the model menu")
     parser.add_argument("--skill-run-id", help="verified and improved skill experiment to use for structured answers")
     parser.add_argument("--feedback-db", default=str(DEFAULT_FEEDBACK_DB), help="local private correction queue")
     parser.add_argument("--port", type=int, default=8765)
@@ -166,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         profile = "configs/workbuddy_xhs.yaml"
         generate_sample(profile, DEMO_DAILY, "2026-12-09")
         build_snapshot(profile, DEMO_DAILY, "2026-12-09", DEMO_DATASET)
-    service = MarketingChatService(args.dataset, args.config, args.lora_config, args.adapter_run_id, args.feedback_db, args.skill_run_id)
+    service = MarketingChatService(args.dataset, args.config, args.feedback_db, args.skill_run_id)
     server = ChatHTTPServer(args.port, service)
     url = f"http://127.0.0.1:{args.port}/"
     print(f"MarketingRSI chat: {url}", flush=True)

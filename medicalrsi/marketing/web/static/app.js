@@ -214,7 +214,7 @@ function renderAssistant(message) {
   const main = element("div", "message-main");
   const author = element("div", "message-author");
   author.append(element("span", "", "WorkBuddy Insight"));
-  if (message.model) author.append(element("small", "", message.model === "gemma" ? "Gemma 4" : message.model === "qwen-lora" ? "Qwen LoRA" : message.model === "tools" ? "数据工具" : "Qwen Base"));
+  if (message.model) author.append(element("small", "", message.model === "gemma" ? "Gemma 4" : message.model === "tools" ? "数据工具" : message.model));
   const content = element("div", `message-content${message.error ? " error-message" : ""}`);
   addParagraphs(content, message.text);
   main.append(author, content);
@@ -378,7 +378,7 @@ async function loadStatus() {
       ? "当前连接合成示例快照；所有结论仅供体验，不代表真实小红书数据。"
       : "当前连接本地导入快照；回答仅供辅助分析，请人工复核。",
     );
-    if (!ready.length) setNotice("未发现可用的本地模型。请先启动 Ollama 或检查 Qwen 模型目录。", true);
+    if (!ready.length) setNotice("未发现可用的本地模型。请先启动 Ollama。", true);
     renderSuggestions(status.suggestions || []);
     renderComposer();
     persist();

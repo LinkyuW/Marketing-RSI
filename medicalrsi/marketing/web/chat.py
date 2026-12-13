@@ -10,10 +10,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from medicalrsi.marketing.backend import BackendError, ModelReply, OllamaBackend, ReplayBackend
+from medicalrsi.marketing.backend import BackendError, OllamaBackend, ReplayBackend
 from medicalrsi.marketing.contracts import ContractError, digest, file_sha, load_config, read_json, resource_json, validate_run_id
 from medicalrsi.marketing.dataset import Dataset, load_dataset, normalize
-from medicalrsi.marketing.lora.train import load_lora_config, verify_adapter
 from medicalrsi.marketing.report import verify_run
 from medicalrsi.marketing.solver import solve_case
 from medicalrsi.marketing.tools import ToolRunner
@@ -55,57 +54,13 @@ def _terms(value: str) -> set[str]:
     return tokens - STOP_TOKENS
 
 
-class QwenChatBackend:
-    """Reuse the project's PEFT backend for Solver and JSON chat turns."""
-
-    def __init__(self, config: dict[str, Any], adapter_dir: Path | None = None) -> None:
-        from medicalrsi.marketing.lora.backend import PeftBackend
-
-        self.base = PeftBackend(config, adapter_dir)
-        self.name = "qwen-lora" if adapter_dir else "qwen-base"
-
-    def identity(self) -> dict[str, Any]:
-        return self.base.identity()
-
-    def complete(self, role: str, messages: list[dict[str, str]], schema: dict[str, Any], context: dict[str, Any]) -> ModelReply:
-        if role == "solver":
-            return self.base.complete(role, messages, schema, context)
-        if role != "chat":
-            raise BackendError("unsupported Qwen chat role")
-        started = time.monotonic()
-        prompted = [dict(message) for message in messages]
-        prompted[0]["content"] += "\n只输出一个符合以下 JSON Schema 的 JSON 对象，不要 Markdown：" + json.dumps(schema, ensure_ascii=False)
-        rendered = self.base.tokenizer.apply_chat_template(prompted, tokenize=False, add_generation_prompt=True)
-        encoded = self.base.tokenizer(rendered, return_tensors="pt", add_special_tokens=False).to(self.base.device)
-        with self.base.torch.inference_mode():
-            output = self.base.model.generate(
-                **encoded, do_sample=False, max_new_tokens=512,
-                pad_token_id=self.base.tokenizer.eos_token_id,
-            )
-        raw = self.base.tokenizer.decode(output[0][encoded["input_ids"].shape[1]:], skip_special_tokens=True).strip()
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            start, end = raw.find("{"), raw.rfind("}")
-            if start < 0 or end <= start:
-                raise BackendError("Qwen did not return a JSON answer") from None
-            try:
-                payload = json.loads(raw[start:end + 1])
-            except json.JSONDecodeError as exc:
-                raise BackendError("Qwen returned invalid JSON") from exc
-        if not isinstance(payload, dict):
-            raise BackendError("Qwen reply is not a JSON object")
-        return ModelReply(payload, int(output.shape[1] - encoded["input_ids"].shape[1]), int((time.monotonic() - started) * 1000))
-
-
 class MarketingChatService:
     """Use the existing Solver for supported cases and cited retrieval for follow-ups."""
 
-    def __init__(self, dataset_path: str | Path, config_path: str | Path, lora_config_path: str | Path, adapter_run_id: str | None = None, feedback_db: str | Path = DEFAULT_FEEDBACK_DB, skill_run_id: str | None = None) -> None:
+    def __init__(self, dataset_path: str | Path, config_path: str | Path, feedback_db: str | Path = DEFAULT_FEEDBACK_DB, skill_run_id: str | None = None) -> None:
         self.dataset: Dataset = load_dataset(dataset_path, for_analysis=True)
         self.dataset_sha = file_sha(self.dataset.root / "dataset.json")
         self.config = load_config(config_path)
-        self.lora_config = load_lora_config(lora_config_path)
         self.skill = resource_json("baseline_skill.json")
         self.skill_hash = digest(self.skill)
         self.skill_info: dict[str, Any] = {"version": "v0", "run_id": None, "engineering_only": False}
@@ -122,24 +77,13 @@ class MarketingChatService:
             self.skill_info = {"version": frozen["version"], "run_id": skill_run_id, "engineering_only": metrics["engineering_only"]}
         self.feedback = FeedbackStore(feedback_db)
         self.ollama = OllamaBackend(self.config)
-        self._qwen: QwenChatBackend | None = None
-        self._qwen_lora: QwenChatBackend | None = None
         self._lock = threading.RLock()
         self.cases = {case["task_type"]: case for case in self.dataset.cases}
         self.posts = {post["post_id"]: post for post in self.dataset.posts}
         self.claims = {claim["claim_id"]: claim for claim in self.dataset.claims}
-        self.adapter_dir: Path | None = None
-        if adapter_run_id is not None:
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", adapter_run_id):
-                raise ContractError("invalid adapter run ID")
-            candidate = Path(self.lora_config["runs_root"]) / adapter_run_id
-            verify_adapter(candidate)
-            self.adapter_dir = candidate
 
     def status(self) -> dict[str, Any]:
         dates = sorted(post["posted_at_utc"][:10] for post in self.dataset.posts)
-        qwen_path = Path(self.lora_config["base_model"]["local_path"])
-        qwen_available = (qwen_path / "config.json").is_file() and bool(list(qwen_path.glob("*.safetensors")))
         try:
             identity = self.ollama.identity()
             gemma_available, gemma_detail = True, identity.get("model", "gemma4:26b")
@@ -159,8 +103,6 @@ class MarketingChatService:
             },
             "models": [
                 {"id": "gemma", "label": "Gemma 4 26B", "description": "本地 Ollama · 完整智能体", "available": gemma_available, "detail": gemma_detail},
-                {"id": "qwen", "label": "Qwen 2.5 3B", "description": "本地基础模型 · 开放问答；趋势由只读工具核算", "available": qwen_available, "detail": "LoRA 尚未训练"},
-                *([{"id": "qwen-lora", "label": "Qwen 营销 LoRA", "description": "本地适配器", "available": True, "detail": self.adapter_dir.name}] if self.adapter_dir else []),
             ],
             "suggestions": [
                 "WorkBuddy 的使用问题占比有变化吗？",
@@ -173,14 +115,6 @@ class MarketingChatService:
     def _backend(self, model_id: str) -> Any:
         if model_id == "gemma":
             return self.ollama
-        if model_id == "qwen":
-            if self._qwen is None:
-                self._qwen = QwenChatBackend(self.lora_config)
-            return self._qwen
-        if model_id == "qwen-lora" and self.adapter_dir is not None:
-            if self._qwen_lora is None:
-                self._qwen_lora = QwenChatBackend(self.lora_config, self.adapter_dir)
-            return self._qwen_lora
         raise ValueError("selected model is unavailable")
 
     def _citation(self, identifier: str) -> dict[str, Any] | None:
@@ -298,13 +232,10 @@ class MarketingChatService:
             else:
                 result = None
                 if intent in self.cases:
-                    if model_id == "qwen":
+                    backend = self._backend(model_id)
+                    result = self._case_reply(intent, backend)
+                    if result is None:
                         result = self._case_reply(intent, ReplayBackend(self.dataset), tool_only=True)
-                    else:
-                        backend = self._backend(model_id)
-                        result = self._case_reply(intent, backend)
-                        if result is None:
-                            result = self._case_reply(intent, ReplayBackend(self.dataset), tool_only=True)
                 if result is None:
                     backend = self._backend(model_id)
                     result = self._search_reply(question, history, backend)

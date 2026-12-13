@@ -1,0 +1,299 @@
+let lastReceiptId = null;
+let selectedJobId = null;
+let activeEventSource = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch { data = text; }
+  if (!res.ok) throw new Error(data?.detail || res.statusText);
+  return data;
+}
+
+// Tabs
+document.querySelectorAll(".tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+  });
+});
+
+async function loadStatus() {
+  const ready = await api("/readyz");
+  document.getElementById("status-line").textContent =
+    `Dataset: ${ready.dataset_id} · Provider: ${ready.provider} · Stable: ${ready.stable_version_id}` +
+    (ready.canary_version_id ? ` · Canary: ${ready.canary_version_id} (${ready.canary_weight}%)` : "");
+}
+
+// 1. Chat & Receipts
+async function sendChat(msg) {
+  const out = document.getElementById("chat-output");
+  out.textContent = "思考与工具核验中...";
+  try {
+    const res = await api("/api/v1/chat", {
+      method: "POST",
+      body: JSON.stringify({ message: msg, history: [] }),
+    });
+    lastReceiptId = res.receipt_id;
+    const guards = (res.guardrail_interventions || []).map((g) => `${g.rule}:${g.action}(recovered=${g.recovered})`).join(", ") || "无";
+    const cites = (res.citations || []).map((c) => `- [${c.id}] ${c.excerpt}`).join("\n");
+    out.textContent =
+      `${res.prose}\n\n` +
+      `[Receipt] ${res.receipt_id} | Version: ${res.version_id} (${res.route_bucket}) | Tokens: ${res.usage?.total_tokens || 0}\n` +
+      `[Guardrails] ${guards}\n` +
+      (cites ? `[Citations]\n${cites}` : "");
+    document.getElementById("feedback-box").hidden = false;
+    await refreshReceipts();
+  } catch (err) {
+    out.textContent = `请求失败: ${err.message}`;
+  }
+}
+
+document.getElementById("chat-send").addEventListener("click", () => {
+  const val = document.getElementById("chat-input").value.trim();
+  if (val) sendChat(val);
+});
+document.querySelectorAll(".btn.chip").forEach((b) => {
+  b.addEventListener("click", () => {
+    document.getElementById("chat-input").value = b.dataset.q;
+    sendChat(b.dataset.q);
+  });
+});
+
+document.getElementById("fb-submit").addEventListener("click", async () => {
+  if (!lastReceiptId) return;
+  try {
+    await api("/api/v1/feedback", {
+      method: "POST",
+      body: JSON.stringify({
+        receipt_id: lastReceiptId,
+        category: document.getElementById("fb-category").value,
+        issue: document.getElementById("fb-issue").value.trim(),
+        correction: document.getElementById("fb-correction").value.trim(),
+      }),
+    });
+    document.getElementById("fb-issue").value = "";
+    document.getElementById("fb-correction").value = "";
+    await refreshFeedback();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+async function refreshReceipts() {
+  const data = await api("/api/v1/receipts?limit=15");
+  const el = document.getElementById("receipts-list");
+  if (!data.items.length) { el.textContent = "暂无回执"; return; }
+  el.innerHTML = data.items.map((r) => `
+    <div class="item-card">
+      <span class="badge ${r.p0_error ? "danger" : "ok"}">${r.version_id} (${r.route_bucket})</span>
+      <strong>${r.receipt_id.slice(0, 12)}</strong> · ${r.endpoint} · ${r.total_tokens} tok
+      <div style="color:#94a3b8;font-size:0.8rem">status=${r.status}, guardrails=${r.guardrail_interventions}, p0=${r.p0_error}</div>
+    </div>
+  `).join("");
+}
+document.getElementById("refresh-receipts").addEventListener("click", refreshReceipts);
+
+// 2. Harness Registry & Diff
+async function refreshHarnesses() {
+  const data = await api("/api/v1/harnesses");
+  const versions = data.items;
+  const wrap = document.getElementById("harness-versions");
+  wrap.innerHTML = `<table>
+    <thead><tr><th>Version</th><th>Strategy</th><th>Status</th><th>Hash</th><th>Action</th></tr></thead>
+    <tbody>
+      ${versions.map((v) => `
+        <tr>
+          <td><strong>${v.version_id}</strong></td>
+          <td>${v.strategy}</td>
+          <td><span class="badge ${v.status === "active_stable" ? "ok" : v.status === "rolled_back" ? "danger" : "warn"}">${v.status}</span></td>
+          <td><code>${v.harness_hash.slice(0, 12)}</code></td>
+          <td>${v.status !== "active_stable" ? `<button class="btn small promote-btn" data-v="${v.version_id}">上线</button>` : "当前 Stable"}</td>
+        </tr>
+      `).join("")}
+    </tbody>
+  </table>`;
+  wrap.querySelectorAll(".promote-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/v1/harnesses/promote", { method: "POST", body: JSON.stringify({ version_id: btn.dataset.v }) });
+      await refreshAll();
+    });
+  });
+
+  const ids = versions.map((v) => v.version_id);
+  for (const selId of ["diff-left", "diff-right", "evo-base", "route-stable", "route-canary", "route-shadow"]) {
+    const sel = document.getElementById(selId);
+    const prev = sel.value;
+    const allowNone = selId === "route-canary" || selId === "route-shadow";
+    sel.innerHTML = (allowNone ? '<option value="">(无)</option>' : "") + ids.map((id) => `<option value="${id}">${id}</option>`).join("");
+    if (prev && ids.includes(prev)) sel.value = prev;
+  }
+  if (ids.length > 1) {
+    document.getElementById("diff-left").value = ids[0];
+    document.getElementById("diff-right").value = ids[ids.length - 1];
+  }
+}
+
+document.getElementById("run-diff").addEventListener("click", async () => {
+  const l = document.getElementById("diff-left").value;
+  const r = document.getElementById("diff-right").value;
+  const diff = await api(`/api/v1/harnesses/${l}/diff/${r}`);
+  const blocks = Object.entries(diff.diffs).map(([file, patch]) => `=== ${file} ===\n${patch}`).join("\n");
+  document.getElementById("diff-viewer").textContent = blocks || "两个版本完全一致。";
+});
+document.getElementById("refresh-harnesses").addEventListener("click", refreshHarnesses);
+
+// 3. Evolution Jobs + SSE
+function subscribeJob(jobId) {
+  selectedJobId = jobId;
+  if (activeEventSource) activeEventSource.close();
+  const log = document.getElementById("sse-log");
+  log.textContent = `连接 SSE 流 (${jobId})...\n`;
+  activeEventSource = new EventSource(`/api/v1/evolution/jobs/${jobId}/events`);
+  const onAny = (ev) => {
+    try {
+      const row = JSON.parse(ev.data);
+      log.textContent += `[${row.event_type}] r=${row.round_number} ${row.message}\n`;
+      if (["completed", "failed", "cancelled"].includes(row.event_type)) {
+        activeEventSource.close();
+        refreshAll();
+      }
+    } catch { /* ignore */ }
+  };
+  ["queued", "started", "round_started", "candidate_proposed", "candidate_accepted", "candidate_rejected", "completed", "failed", "cancelled"]
+    .forEach((t) => activeEventSource.addEventListener(t, onAny));
+}
+
+async function refreshJobs() {
+  const data = await api("/api/v1/evolution/jobs");
+  const el = document.getElementById("jobs-list");
+  if (!data.items.length) { el.textContent = "暂无任务"; return; }
+  el.innerHTML = data.items.map((j) => `
+    <div class="item-card">
+      <span class="badge ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "danger" : "warn"}">${j.status}</span>
+      <strong>${j.job_id}</strong> · ${j.strategy} · base=${j.base_version_id} → out=${j.produced_version_id || "-"}
+      <button class="btn small view-job-btn" data-j="${j.job_id}" style="float:right">查看</button>
+    </div>
+  `).join("");
+  el.querySelectorAll(".view-job-btn").forEach((b) => {
+    b.addEventListener("click", async () => {
+      subscribeJob(b.dataset.j);
+      const full = await api(`/api/v1/evolution/jobs/${b.dataset.j}`);
+      document.getElementById("evo-holdout-btn").disabled = full.status !== "succeeded";
+    });
+  });
+}
+
+document.getElementById("evo-start").addEventListener("click", async () => {
+  const job = await api("/api/v1/evolution/jobs", {
+    method: "POST",
+    body: JSON.stringify({
+      strategy: document.getElementById("evo-strategy").value,
+      base_version_id: document.getElementById("evo-base").value || "v0",
+      rounds: Number(document.getElementById("evo-rounds").value),
+      candidates_per_round: Number(document.getElementById("evo-cands").value),
+      auto_promote: document.getElementById("evo-auto-promote").checked,
+    }),
+  });
+  await refreshJobs();
+  subscribeJob(job.job_id);
+  document.getElementById("evo-holdout-btn").disabled = false;
+});
+
+document.getElementById("evo-holdout-btn").addEventListener("click", async () => {
+  if (!selectedJobId) return;
+  const box = document.getElementById("holdout-box");
+  box.textContent = "正在运行独立 Holdout A/B 评测与完整性校验...";
+  try {
+    const res = await api(`/api/v1/evolution/jobs/${selectedJobId}/evaluate-holdout`, { method: "POST" });
+    box.textContent = JSON.stringify(res.metrics, null, 2);
+  } catch (err) {
+    box.textContent = `Holdout 评测失败: ${err.message}`;
+  }
+});
+
+// 4. Routing, Circuit Breaker, Regression & Feedback Queue
+document.getElementById("route-weight").addEventListener("input", (e) => {
+  document.getElementById("route-weight-val").textContent = e.target.value;
+});
+
+async function refreshRoutingAndSuite() {
+  const routing = await api("/api/v1/routing");
+  document.getElementById("route-stable").value = routing.stable_version_id;
+  document.getElementById("route-canary").value = routing.canary_version_id || "";
+  document.getElementById("route-shadow").value = routing.shadow_version_id || "";
+  document.getElementById("route-weight").value = routing.canary_weight;
+  document.getElementById("route-weight-val").textContent = String(routing.canary_weight);
+
+  const breaker = await api("/api/v1/circuit-breaker/events");
+  document.getElementById("breaker-events").innerHTML = breaker.items.length
+    ? breaker.items.map((e) => `<div class="item-card"><span class="badge danger">TRIP</span>${e.canary_version_id} → ${e.fallback_version_id}: ${e.reason}</div>`).join("")
+    : "无熔断触发记录";
+
+  const suite = await api("/api/v1/regression-suite");
+  document.getElementById("regression-list").innerHTML = suite.items.length
+    ? suite.items.map((c) => `<div class="item-card"><strong>${c.case_id}</strong> [${c.task_type}] · ${c.origin} · ${c.failure_codes.join(", ")}</div>`).join("")
+    : "暂无回归用例";
+}
+
+async function refreshFeedback() {
+  const fb = await api("/api/v1/feedback");
+  const el = document.getElementById("feedback-queue");
+  el.innerHTML = fb.items.length
+    ? fb.items.map((f) => `
+      <div class="item-card">
+        <span class="badge ${f.status === "approved" ? "ok" : f.status === "rejected" ? "danger" : "warn"}">${f.status}</span>
+        <strong>${f.category}</strong> · ${f.issue} → ${f.correction}
+        ${f.status === "pending" ? `<button class="btn small approve-fb" data-f="${f.feedback_id}">采纳为 Harness 改进</button>` : ""}
+      </div>
+    `).join("")
+    : "暂无待审核纠错";
+  el.querySelectorAll(".approve-fb").forEach((b) => {
+    b.addEventListener("click", async () => {
+      await api(`/api/v1/feedback/${b.dataset.f}/review`, { method: "POST", body: JSON.stringify({ decision: "approve", target: "harness" }) });
+      await refreshFeedback();
+    });
+  });
+}
+
+document.getElementById("save-routing").addEventListener("click", async () => {
+  try {
+    await api("/api/v1/routing", {
+      method: "PUT",
+      body: JSON.stringify({
+        stable_version_id: document.getElementById("route-stable").value,
+        canary_version_id: document.getElementById("route-canary").value || null,
+        canary_weight: Number(document.getElementById("route-weight").value),
+        shadow_version_id: document.getElementById("route-shadow").value || null,
+      }),
+    });
+    await refreshAll();
+  } catch (err) { alert(err.message); }
+});
+
+document.getElementById("rollback-btn").addEventListener("click", async () => {
+  await api("/api/v1/harnesses/rollback", { method: "POST", body: JSON.stringify({}) });
+  await refreshAll();
+});
+
+document.getElementById("mine-btn").addEventListener("click", async () => {
+  await api("/api/v1/regression-suite/mine", { method: "POST", body: JSON.stringify({ limit: 50 }) });
+  await refreshRoutingAndSuite();
+});
+
+async function refreshAll() {
+  await loadStatus();
+  await refreshHarnesses();
+  await refreshReceipts();
+  await refreshJobs();
+  await refreshRoutingAndSuite();
+  await refreshFeedback();
+}
+
+refreshAll().catch(console.error);
