@@ -17,13 +17,9 @@ from typing import Any, Literal
 import uvicorn
 import yaml
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import (
-    FileResponse,
-    JSONResponse,
-    PlainTextResponse,
-    StreamingResponse,
-)
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sse_starlette.sse import EventSourceResponse
 
 from harness_rsi.backend.db import ControlPlaneDB
 from harness_rsi.backend.metrics import MetricsRegistry
@@ -31,8 +27,13 @@ from harness_rsi.backend.registry import HarnessRegistry
 from harness_rsi.backend.router import TrafficRouter
 from harness_rsi.backend.worker import EvolutionWorker
 from harness_rsi.holdout import evaluate_holdout, verify_holdout_run
+from harness_rsi.judge import LLMJudgeEvaluator
+from harness_rsi.memory import ThreeTierMemory
+from harness_rsi.orchestrator import MultiAgentOrchestrator
 from harness_rsi.providers import LLMProvider, ProviderError, build_provider
+from harness_rsi.rag import HybridRAGEngine
 from harness_rsi.runtime import HarnessAgentRuntime
+from harness_rsi.skills import DynamicSkillLoader
 from harness_rsi.traces import FailureMiner
 from medicalrsi.marketing.contracts import ContractError
 from medicalrsi.marketing.dataset import Dataset, load_dataset, normalize
@@ -186,6 +187,24 @@ class MineRequest(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
 
 
+class OrchestrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=2000)
+    session_id: str = "default-session"
+    user_id: str = "default-operator"
+    sticky_key: str | None = None
+    version_id: str | None = None
+
+
+class JudgeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt_id: str | None = None
+    query: str | None = None
+    answer: str | None = None
+
+
 def _detect_intent(text: str) -> str | None:
     low = text.lower()
     if any(k in low for k in TREND_KW):
@@ -263,6 +282,18 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         runtime = HarnessAgentRuntime(cfg.provider_config.get("limits"))
         provider: LLMProvider = build_provider(cfg.provider_name, cfg.provider_config, dataset)
         router = TrafficRouter(db, registry, metrics, runtime)
+        rag = HybridRAGEngine(dataset)
+        memory = ThreeTierMemory()
+        skills = DynamicSkillLoader()
+        orchestrator = MultiAgentOrchestrator(
+            dataset=dataset,
+            provider=provider,
+            runtime=runtime,
+            rag=rag,
+            memory=memory,
+            skills=skills,
+        )
+        judge = LLMJudgeEvaluator()
         worker = EvolutionWorker(
             db=db,
             registry=registry,
@@ -282,11 +313,17 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         app.state.runtime = runtime
         app.state.provider = provider
         app.state.router = router
+        app.state.rag = rag
+        app.state.memory = memory
+        app.state.skills = skills
+        app.state.orchestrator = orchestrator
+        app.state.judge = judge
         app.state.worker = worker
         try:
             yield
         finally:
             await worker.stop()
+            await memory.close()
             db.close()
 
     app = FastAPI(
@@ -781,7 +818,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="job not found") from exc
 
     @app.get("/api/v1/evolution/jobs/{job_id}/events")
-    async def stream_evolution_events(job_id: str, request: Request) -> StreamingResponse:
+    async def stream_evolution_events(job_id: str, request: Request) -> EventSourceResponse:
         st = request.app.state
         if st.db.get_job(job_id) is None:
             raise HTTPException(status_code=404, detail="job not found")
@@ -792,7 +829,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                 last_id = 0
                 for row in st.db.list_job_events(job_id):
                     last_id = row["id"]
-                    yield f"id: {row['id']}\nevent: {row['event_type']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+                    yield {"id": str(row["id"]), "event": row["event_type"], "data": json.dumps(row, ensure_ascii=False)}
                     if row["event_type"] in {"completed", "failed", "cancelled"}:
                         return
                 job_now = st.db.get_job(job_id)
@@ -803,23 +840,23 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
                         break
                     try:
                         evt = await asyncio.wait_for(queue.get(), timeout=1.0)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         job_now = st.db.get_job(job_id)
                         if job_now and job_now["status"] in {"succeeded", "failed", "cancelled"}:
                             for row in st.db.list_job_events(job_id, after_id=last_id):
-                                yield f"id: {row['id']}\nevent: {row['event_type']}\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+                                yield {"id": str(row["id"]), "event": row["event_type"], "data": json.dumps(row, ensure_ascii=False)}
                             break
                         continue
                     if evt["id"] <= last_id:
                         continue
                     last_id = evt["id"]
-                    yield f"id: {evt['id']}\nevent: {evt['event_type']}\ndata: {json.dumps(evt, ensure_ascii=False)}\n\n"
+                    yield {"id": str(evt["id"]), "event": evt["event_type"], "data": json.dumps(evt, ensure_ascii=False)}
                     if evt["event_type"] in {"completed", "failed", "cancelled"}:
                         break
             finally:
                 st.worker.unsubscribe(job_id, queue)
 
-        return StreamingResponse(event_stream(), media_type="text/event-stream")
+        return EventSourceResponse(event_stream())
 
     @app.post("/api/v1/evolution/jobs/{job_id}/evaluate-holdout")
     def evaluate_job_holdout(job_id: str, request: Request) -> dict[str, Any]:
@@ -844,6 +881,102 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         )
         verified = verify_holdout_run(holdout_dir, cfg.dataset_root)
         return {"job_id": job_id, "baseline_version": job["base_version_id"], "candidate_version": cand_vid, "metrics": verified}
+
+    # ---------- Multi-Agent Orchestrator, Hybrid RAG, 3-Tier Memory, Dynamic Skills & 4D Judge ----------
+
+    @app.post("/api/v1/orchestrate")
+    async def api_orchestrate(body: OrchestrateRequest, request: Request) -> JSONResponse:
+        st = request.app.state
+        try:
+            decision = st.router.choose_route(sticky_key=body.sticky_key, pinned_version_id=body.version_id)
+            harness = st.registry.get_tree(decision.version_id)
+            result = await st.orchestrator.handle_query(
+                query=body.query,
+                harness=harness,
+                session_id=body.session_id,
+                user_id=body.user_id,
+                version_id=decision.version_id,
+                route_bucket=decision.route_bucket,
+            )
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        receipt_id = uuid.uuid4().hex
+        result["receipt_id"] = receipt_id
+        st.db.record_receipt(
+            receipt_id=receipt_id,
+            request_id=request.state.request_id,
+            endpoint="/api/v1/orchestrate",
+            version_id=decision.version_id,
+            harness_hash=harness.content_hash(),
+            route_bucket=decision.route_bucket,
+            task_type=result["intent"]["intent"],
+            case_id=None,
+            status="complete",
+            p0_error=False,
+            guardrail_interventions=len(result["guardrail_interventions"]),
+            total_tokens=result["total_tokens"],
+            latency_ms=result["elapsed_ms"],
+            request_payload=body.model_dump(mode="json"),
+            response_payload=result,
+            trace=result["subagent_details"],
+        )
+        st.metrics.inc(
+            "harness_requests_total",
+            1.0,
+            endpoint="/api/v1/orchestrate",
+            version=decision.version_id,
+            bucket=decision.route_bucket,
+            status="complete",
+        )
+        st.metrics.inc("harness_tokens_total", float(result["total_tokens"]), version=decision.version_id, kind="total")
+        return JSONResponse(
+            content=result,
+            headers={
+                "X-Harness-Receipt-Id": receipt_id,
+                "X-Harness-Version": decision.version_id,
+                "X-Harness-Route-Bucket": decision.route_bucket,
+            },
+        )
+
+    @app.post("/api/v1/judge/evaluate")
+    def api_judge_evaluate(body: JudgeRequest, request: Request) -> dict[str, Any]:
+        st = request.app.state
+        query = body.query or ""
+        answer = body.answer or ""
+        citations: list[dict[str, Any]] = []
+        subagents: list[str] = []
+        if body.receipt_id:
+            rec = st.db.get_receipt(body.receipt_id)
+            if rec is None:
+                raise HTTPException(status_code=404, detail="receipt not found")
+            req = rec["request"]
+            resp = rec["response"]
+            query = query or req.get("query") or req.get("message") or ""
+            answer = answer or resp.get("answer") or resp.get("prose") or ""
+            citations = resp.get("citations", [])
+            subagents = resp.get("subagents_used", [])
+        if not query or not answer:
+            raise HTTPException(status_code=400, detail="query and answer (or valid receipt_id) are required")
+        score = st.judge.evaluate(
+            query=query,
+            answer=answer,
+            citations=citations,
+            subagents_used=subagents,
+            provider=st.provider,
+        )
+        return score.model_dump(mode="json")
+
+    @app.get("/api/v1/skills")
+    def api_list_skills(request: Request) -> dict[str, Any]:
+        items = request.app.state.skills.list_skills()
+        return {"items": items, "count": len(items)}
+
+    @app.get("/api/v1/memory/{session_id}")
+    async def api_get_memory(session_id: str, request: Request, user_id: str = "default-operator", query: str = "") -> dict[str, Any]:
+        return await request.app.state.memory.load_context(session_id=session_id, user_id=user_id, query=query or session_id)
 
     return app
 

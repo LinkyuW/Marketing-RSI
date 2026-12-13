@@ -28,15 +28,17 @@
     <section id="tab-agent" class="panel active">
       <div class="grid-2">
         <div class="card">
-          <h2>VOC 诊断对话（Data Plane）</h2>
+          <h2>内容合规审校 & VOC 归因（Multi-Agent Orchestrator）</h2>
           <div class="row">
-            <input id="chat-input" type="text" placeholder="输入问题，例如：使用问题占比有变化吗？或：哪个版本问题最多？" />
+            <input id="chat-input" type="text" placeholder="输入复合问题，例如：小红书文案写绝对第一合规吗？最近哪个版本电池投诉最多？" />
             <button id="chat-send" class="btn primary">发送</button>
+            <button id="judge-btn" class="btn" disabled>4维 Judge 评测</button>
           </div>
           <div class="row quick-actions">
+            <button class="btn chip" data-q="小红书文案写绝对第一合规吗？最近哪个版本电池投诉最多？">复合并行 (合规+归因)</button>
             <button class="btn chip" data-q="使用问题占比有变化吗？">趋势诊断 (trend)</button>
-            <button class="btn chip" data-q="哪个版本的使用问题最多？">版本归因 (version)</button>
-            <button class="btn chip" data-q="宣传文案和条款一致吗？">条款核查 (claim)</button>
+            <button class="btn chip" data-q="宣传文案和质保条款一致吗？">条款审校 (compliance)</button>
+            <button class="btn chip" data-q="用户投诉虚假宣传要起诉市监局，请转人工">高危升级 (escalate)</button>
           </div>
           <div id="chat-output" class="output-box">等待查询...</div>
           <div id="feedback-box" class="feedback-form" hidden>

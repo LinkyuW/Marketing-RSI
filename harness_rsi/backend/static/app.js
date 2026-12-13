@@ -31,22 +31,27 @@ async function loadStatus() {
     (ready.canary_version_id ? ` · Canary: ${ready.canary_version_id} (${ready.canary_weight}%)` : "");
 }
 
-// 1. Chat & Receipts
+// 1. Multi-Agent Orchestrator, 3-Tier Memory, Dynamic Skills & 4D Judge
 async function sendChat(msg) {
   const out = document.getElementById("chat-output");
-  out.textContent = "思考与工具核验中...";
+  out.textContent = "三路意图识别 · 动态 Skills 注入 · 混合 RAG & Multi-Agent 并行执行中...";
   try {
-    const res = await api("/api/v1/chat", {
+    const res = await api("/api/v1/orchestrate", {
       method: "POST",
-      body: JSON.stringify({ message: msg, history: [] }),
+      body: JSON.stringify({ query: msg, session_id: "console-session", user_id: "console-operator" }),
     });
     lastReceiptId = res.receipt_id;
+    document.getElementById("judge-btn").disabled = false;
     const guards = (res.guardrail_interventions || []).map((g) => `${g.rule}:${g.action}(recovered=${g.recovered})`).join(", ") || "无";
-    const cites = (res.citations || []).map((c) => `- [${c.id}] ${c.excerpt}`).join("\n");
+    const cites = (res.citations || []).map((c) => `- [${c.id}] (${c.source || c.kind}) ${c.title || ""}`).join("\n");
+    const intent = res.intent || {};
+    const mem = res.memory_context || {};
     out.textContent =
-      `${res.prose}\n\n` +
-      `[Receipt] ${res.receipt_id} | Version: ${res.version_id} (${res.route_bucket}) | Tokens: ${res.usage?.total_tokens || 0}\n` +
-      `[Guardrails] ${guards}\n` +
+      `${res.answer}\n\n` +
+      `[Intent] ${intent.intent}${intent.is_compound ? " + " + intent.secondary_intent + " (复合并行)" : ""} (conf=${intent.confidence}, escalated=${res.escalated})\n` +
+      `[Subagents] ${(res.subagents_used || []).join(" | ")} · [Skills] ${(res.skills_injected || []).join(", ") || "默认"}\n` +
+      `[Memory] Redis=${mem.redis_backend} (working=${(mem.working_memory || []).length}, episodic=${(mem.episodic_memory || []).length}, profile=${(mem.user_profile || []).length})\n` +
+      `[Receipt] ${res.receipt_id} | Version: ${res.version_id} (${res.route_bucket}) | Guardrails: ${guards}\n` +
       (cites ? `[Citations]\n${cites}` : "");
     document.getElementById("feedback-box").hidden = false;
     await refreshReceipts();
@@ -54,6 +59,23 @@ async function sendChat(msg) {
     out.textContent = `请求失败: ${err.message}`;
   }
 }
+
+document.getElementById("judge-btn").addEventListener("click", async () => {
+  if (!lastReceiptId) return;
+  const out = document.getElementById("chat-output");
+  try {
+    const score = await api("/api/v1/judge/evaluate", {
+      method: "POST",
+      body: JSON.stringify({ receipt_id: lastReceiptId }),
+    });
+    out.textContent +=
+      `\n\n[LLM-as-Judge 4D] overall=${score.overall_score}/5.0 (passed=${score.passed}) ` +
+      `| rel=${score.relevance}, acc=${score.accuracy}, comp=${score.completeness}, help=${score.helpfulness}\n` +
+      `[Suggestions] ${(score.suggestions || []).join("；")}`;
+  } catch (err) {
+    alert(err.message);
+  }
+});
 
 document.getElementById("chat-send").addEventListener("click", () => {
   const val = document.getElementById("chat-input").value.trim();

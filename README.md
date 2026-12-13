@@ -1,20 +1,20 @@
-<h1 align="center">Marketing-RSI v2 · Harness RSI & Production Agent Backend</h1>
+<h1 align="center">Marketing-RSI v2 · 内容合规审校与 VOC 客诉归因协同 Agent</h1>
 
 <p align="center">
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-586D8A"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-586D8A">
-  <img alt="FastAPI" src="https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-0284c7">
-  <img alt="Zero LoRA" src="https://img.shields.io/badge/RSI-Harness--Level%20(Zero%20LoRA)-22c55e">
+  <img alt="Stack" src="https://img.shields.io/badge/Stack-FastAPI%20%2B%20Qdrant%20%2B%20Redis%20%2B%20PydanticAI-0284c7">
+  <img alt="Zero LoRA" src="https://img.shields.io/badge/RSI-8--Component%20Harness%20(Zero%20LoRA)-22c55e">
 </p>
 
 <p align="center">
-  <strong>营销 VOC 诊断 Agent · 6-组件可演化 Harness · 多策略 Harness RSI 引擎 · 生产级控制面/数据面后端</strong>
+  <strong>企业级内容合规审校 &amp; VOC 归因 Multi-Agent · 8-组件可演化 Harness · Qdrant+BM25 混合 RAG · Redis 三级记忆 · 4D LLM-as-Judge</strong>
 </p>
 
-Marketing-RSI v2 将原离线原型（含可选 LoRA RSI）全面重构为**零权重训练（Zero-LoRA）、面向 Agent 与后端工程面试的生产级 Harness RSI 系统**。模型权重保持冻结，系统围绕模型演化由 **Prompt、Tool Guidance、SOP Skill、声明式 Guardrails、Context Policy、Experience Library** 组成的 6-组件执行框架（Harness），并通过 **FastAPI 控制面 / OpenAI 兼容网关 / 4-Step 安全门禁 / 金丝雀自动熔断 / SSE 任务流** 实现完整的线上观测、失败挖掘与闭环自改进。
+Marketing-RSI v2 已全面升级为面向高合规要求场景的 **内容合规审校与 VOC 客诉归因协同 Agent 平台**。系统彻底移除了过时技术栈（营销 LoRA/PEFT、`setuptools`、`ThreadingHTTPServer`、`requests`），替换为 2026 年主流开源技术栈（**`Hatchling` + `FastAPI` + `Pydantic AI` + `Qdrant` + `BM25` + `Redis Async` + `SSE-Starlette`**），并将三路意图路由、混合 RAG 策略、动态 Skills、确定性护栏与 4 维 LLM-as-Judge 统一纳入 **8-组件 Harness RSI** 闭环演化体系。
 
 > [!NOTE]
-> 项目起源于 [MedicalRSI](https://github.com/REAL-Lab-NU/MedicalRSI)（保留原医疗模块与 MIT 协议）。本仓库已完全移除营销 LoRA 训练链路，并融合了 2026 年 5 个前沿开源 Harness RSI 项目的核心工程架构。
+> 项目起源于 [MedicalRSI](https://github.com/REAL-Lab-NU/MedicalRSI)（保留原医疗模块与 MIT 协议），并融合了 2026 年 5 个前沿开源 Harness RSI 项目的核心工程架构。
 
 ---
 
@@ -102,7 +102,7 @@ harness-server --host 127.0.0.1 --port 8000 --provider replay
 # harness-server --host 127.0.0.1 --port 8000 --provider openai
 ```
 
-启动后访问 `http://127.0.0.1:8000/` 打开 **Harness RSI Control Console**（包含 VOC 诊断与回执审计、6-组件注册表与 Diff、SSE 实时演化流、金丝雀灰度与自动熔断面板）。
+启动后访问 `http://127.0.0.1:8000/` 打开 **Harness RSI Control Console**（包含内容合规审校与 VOC 客诉归因协同、8-组件注册表与 Diff、SSE-Starlette 实时演化流、4D LLM-as-Judge 评测、金丝雀灰度与自动熔断面板）。
 
 ---
 
@@ -110,12 +110,20 @@ harness-server --host 127.0.0.1 --port 8000 --provider replay
 
 | 分层 | 接口 | 说明 |
 |---|---|---|
+| **Multi-Agent & RAG** | `POST /api/v1/orchestrate` · `GET /api/v1/skills` · `GET /api/v1/memory/{session_id}` | 三路意图路由 + Qdrant/BM25 RRF 混合检索 + 主辅并行编排 + 动态 Skills 注入 + Redis/Qdrant 三级记忆 |
+| **Judge & Dual-Track Eval** | `POST /api/v1/judge/evaluate` | 4 维度 LLM-as-Judge（相关性/准确性/完整性/有用性）+ 确定性评分双轨评测 |
 | **Data Plane** | `POST /api/v1/diagnose` · `POST /api/v1/chat` · `POST /v1/chat/completions` | 返回 `X-Harness-Receipt-Id`、`X-Harness-Version`、`X-Harness-Route-Bucket` |
-| **Registry** | `GET /api/v1/harnesses` · `GET /api/v1/harnesses/{v1}/diff/{v2}` · `POST /promote` · `POST /rollback` | SHA-256 不可变版本管理、组件 Diff、原子上下线与回滚 |
+| **Registry (8-Component)** | `GET /api/v1/harnesses` · `GET /api/v1/harnesses/{v1}/diff/{v2}` · `POST /promote` · `POST /rollback` | SHA-256 不可变版本管理（含 `intent_policy`、`rag_policy`）、组件 Diff、原子上下线与回滚 |
 | **Routing & Safety** | `GET/PUT /api/v1/routing` · `GET /api/v1/circuit-breaker/events` | 确定性灰度分流、Shadow 对照、P0/失败率超阈值自动熔断 |
-| **Evolution & SSE** | `POST /api/v1/evolution/jobs` (`Idempotency-Key`) · `GET /.../events` · `POST /.../evaluate-holdout` | 异步演化任务队列、幂等防重提交、SSE 流式日志与 Holdout 评测 |
+| **Evolution & SSE** | `POST /api/v1/evolution/jobs` (`Idempotency-Key`) · `GET /.../events` · `POST /.../evaluate-holdout` | 异步演化任务队列、幂等防重提交、`sse-starlette` 流式日志与 Holdout 评测 |
 | **Feedback & Mining** | `POST /api/v1/feedback` · `POST /.../review` · `POST /api/v1/regression-suite/mine` | 人工纠错审核与失败挖掘自动写入回归测试集 |
 | **Observability** | `GET /healthz` · `GET /readyz` · `GET /metrics` | 健康探针与 Prometheus 指标导出 |
+
+## 2026 现代化技术栈
+
+- **Build & Runtime**: Python 3.12 · `hatchling` · FastAPI · Pydantic AI (`pydantic-ai-slim`) · `httpx` · `sse-starlette`
+- **Hybrid RAG & Memory**: `qdrant-client` (Dense Vector) + `rank-bm25` (Sparse BM25 + RRF + SHA-256 Hash Dedupe) · `redis.asyncio` (Working Memory) + Qdrant (Episodic & User Profile)
+- **Containerization**: `docker-compose.yml` (`redis:7-alpine` + `qdrant/qdrant:latest` + `harness-server`)
 
 ---
 

@@ -139,6 +139,15 @@ def check_boundary_guard(
                 step="boundary_guard", passed=False, detail=f"tool_guidance missing '{required_tool}'"
             )
 
+    if candidate.intent_policy:
+        ip = candidate.intent_policy
+        if not isinstance(ip, dict) or ip.get("schema_version") != 1:
+            return GateStepResult(step="boundary_guard", passed=False, detail="intent_policy must specify schema_version=1")
+    if candidate.rag_policy:
+        rp = candidate.rag_policy
+        if not isinstance(rp, dict) or rp.get("schema_version") != 1:
+            return GateStepResult(step="boundary_guard", passed=False, detail="rag_policy must specify schema_version=1")
+
     text_surfaces: list[tuple[str, str]] = [
         ("solver_prompt", candidate.solver_prompt),
         ("tool_guidance", json.dumps(candidate.tool_guidance, ensure_ascii=False)),

@@ -1,53 +1,47 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
 
 [project]
-name = "medicalrsi"
-version = "0.2.0"
-description = "Marketing-RSI v2: Harness Recursive Self-Improvement & Production Agent Backend"
+name = "marketing-rsi"
+version = "2.0.0"
+description = "Marketing-RSI v2: Content Compliance & VOC Attribution Multi-Agent Copilot with Harness RSI"
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
-  "numpy",
+  "numpy>=2.0",
   "pyyaml>=6.0",
-  "requests>=2.28",
-  "scikit-learn>=1.2",
+  "httpx>=0.27",
+  "jsonschema>=4.23,<5",
+  "tzdata>=2025.2",
 ]
 
 [project.optional-dependencies]
 marketing = [
-  "jsonschema>=4.23,<5",
-  "tzdata>=2025.2",
+  "scikit-learn>=1.5",
 ]
 backend = [
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "pydantic>=2.7",
-  "httpx>=0.27",
-  "jsonschema>=4.23,<5",
-  "tzdata>=2025.2",
-]
-marketing-dev = [
-  "pytest>=8.3,<9",
+  "pydantic-ai-slim>=2.0",
+  "qdrant-client>=1.12",
+  "redis>=5.2",
+  "rank-bm25>=0.2.2",
+  "sse-starlette>=2.2",
 ]
 dev = [
   "pytest>=8.3,<9",
   "ruff>=0.6",
+  "fakeredis>=2.26",
 ]
 
 [project.scripts]
 medicalrsi = "medicalrsi.cli:main"
 marketingrsi = "medicalrsi.marketing.cli:main"
-marketingchat = "medicalrsi.marketing.web.server:main"
 harness-rsi = "harness_rsi.cli:main"
 harness-server = "harness_rsi.backend.app:cli_main"
 
-[tool.setuptools.packages.find]
-include = ["medicalrsi*", "harness_rsi*"]
-
-[tool.setuptools.package-data]
-"medicalrsi" = ["prompts/*.txt", "envs/medagentbench/graders/LICENSE", "marketing/resources/*.json", "marketing/resources/*.txt", "marketing/web/static/*.html", "marketing/web/static/*.css", "marketing/web/static/*.js", "marketing/web/static/*.svg"]
-"harness_rsi" = ["backend/static/*.html", "backend/static/*.css", "backend/static/*.js"]
-
+[tool.hatch.build.targets.wheel]
+packages = ["medicalrsi", "harness_rsi"]

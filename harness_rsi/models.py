@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import difflib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,11 +21,13 @@ COMPONENT_FILES: dict[str, str] = {
     "guardrails": "guardrails/verifiers.yaml",
     "context_policy": "context/policy.yaml",
     "experience_memory": "memory/experience_library.jsonl",
+    "intent_policy": "routing/intent_policy.yaml",
+    "rag_policy": "rag/policy.yaml",
 }
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 class ExperienceEntry(BaseModel):
@@ -34,7 +36,7 @@ class ExperienceEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entry_id: str
-    task_type: Literal["trend", "version", "claim", "general"]
+    task_type: Literal["trend", "version", "claim", "compliance", "general"]
     cue: str = Field(min_length=3, max_length=240)
     lesson: str = Field(min_length=3, max_length=400)
     evidence_trace_id: str = Field(min_length=1, max_length=120)
@@ -54,11 +56,13 @@ class HarnessPatch(BaseModel):
     sop_skill: dict[str, Any] | None = None
     guardrails: dict[str, Any] | None = None
     context_policy: dict[str, Any] | None = None
+    intent_policy: dict[str, Any] | None = None
+    rag_policy: dict[str, Any] | None = None
     append_experience: list[ExperienceEntry] = Field(default_factory=list)
 
 
 class HarnessTree(BaseModel):
-    """6-component evolvable execution harness around a frozen backbone model."""
+    """8-component evolvable execution harness around a frozen backbone model."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -69,16 +73,18 @@ class HarnessTree(BaseModel):
     guardrails: dict[str, Any]
     context_policy: dict[str, Any]
     experience_memory: list[ExperienceEntry] = Field(default_factory=list)
+    intent_policy: dict[str, Any] = Field(default_factory=dict)
+    rag_policy: dict[str, Any] = Field(default_factory=dict)
 
     def canonical_dict(self) -> dict[str, Any]:
         return self.model_dump(mode="json")
 
     def content_hash(self) -> str:
-        """Deterministic SHA-256 content address over all 6 components."""
+        """Deterministic SHA-256 content address over all 8 components."""
         return digest(self.canonical_dict())
 
     def to_files(self) -> dict[str, str]:
-        """Serialize the 6 components to canonical relative file paths."""
+        """Serialize the 8 components to canonical relative file paths."""
         memory_lines = "".join(
             json.dumps(entry.model_dump(mode="json"), ensure_ascii=False, sort_keys=True) + "\n"
             for entry in self.experience_memory
@@ -90,10 +96,12 @@ class HarnessTree(BaseModel):
             COMPONENT_FILES["guardrails"]: yaml.safe_dump(self.guardrails, allow_unicode=True, sort_keys=True),
             COMPONENT_FILES["context_policy"]: yaml.safe_dump(self.context_policy, allow_unicode=True, sort_keys=True),
             COMPONENT_FILES["experience_memory"]: memory_lines,
+            COMPONENT_FILES["intent_policy"]: yaml.safe_dump(self.intent_policy, allow_unicode=True, sort_keys=True),
+            COMPONENT_FILES["rag_policy"]: yaml.safe_dump(self.rag_policy, allow_unicode=True, sort_keys=True),
         }
 
     def write_to_dir(self, root: Path) -> None:
-        """Persist all 6 component files atomically under root."""
+        """Persist all 8 component files atomically under root."""
         root = Path(root)
         for rel_path, content in self.to_files().items():
             target = root / rel_path
@@ -114,6 +122,8 @@ class HarnessTree(BaseModel):
         sop_skill = json.loads((root / COMPONENT_FILES["sop_skill"]).read_text(encoding="utf-8"))
         guardrails = yaml.safe_load((root / COMPONENT_FILES["guardrails"]).read_text(encoding="utf-8"))
         context_policy = yaml.safe_load((root / COMPONENT_FILES["context_policy"]).read_text(encoding="utf-8"))
+        intent_policy = yaml.safe_load((root / COMPONENT_FILES["intent_policy"]).read_text(encoding="utf-8"))
+        rag_policy = yaml.safe_load((root / COMPONENT_FILES["rag_policy"]).read_text(encoding="utf-8"))
         raw_memory = (root / COMPONENT_FILES["experience_memory"]).read_text(encoding="utf-8")
         memory = [
             ExperienceEntry.model_validate_json(line)
@@ -127,6 +137,8 @@ class HarnessTree(BaseModel):
             guardrails=guardrails,
             context_policy=context_policy,
             experience_memory=memory,
+            intent_policy=intent_policy,
+            rag_policy=rag_policy,
         )
 
     def component_bytes(self) -> dict[str, bytes]:
@@ -171,6 +183,10 @@ class HarnessTree(BaseModel):
             data["guardrails"] = copy.deepcopy(patch.guardrails)
         if patch.context_policy is not None:
             data["context_policy"] = copy.deepcopy(patch.context_policy)
+        if patch.intent_policy is not None:
+            data["intent_policy"] = copy.deepcopy(patch.intent_policy)
+        if patch.rag_policy is not None:
+            data["rag_policy"] = copy.deepcopy(patch.rag_policy)
         existing_ids = {row["entry_id"] for row in data["experience_memory"]}
         for entry in patch.append_experience:
             if entry.entry_id not in existing_ids:

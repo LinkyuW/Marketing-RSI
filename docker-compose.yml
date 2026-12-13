@@ -1,9 +1,28 @@
 services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
   harness-server:
     build: .
     ports:
       - "8000:8000"
+    depends_on:
+      - redis
+      - qdrant
     environment:
+      - REDIS_URL=redis://redis:6379/0
+      - QDRANT_URL=http://qdrant:6333
       - HARNESS_LLM_BASE_URL=${HARNESS_LLM_BASE_URL:-https://api.openai.com/v1}
       - HARNESS_LLM_API_KEY=${HARNESS_LLM_API_KEY:-}
       - HARNESS_LLM_MODEL=${HARNESS_LLM_MODEL:-gpt-4o-mini}
@@ -11,3 +30,6 @@ services:
       - ./data:/app/data
       - ./runs:/app/runs
     restart: unless-stopped
+
+volumes:
+  qdrant_data:
