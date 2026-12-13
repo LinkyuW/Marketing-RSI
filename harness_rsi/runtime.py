@@ -170,8 +170,68 @@ def _verify_declarative_guardrails(
                 )
 
 
+def _summarize_observation_message(raw_content: str, tool_name: str | None = None) -> str:
+    """Summarize a Tool observation message while preserving key IDs and canonical counts."""
+    body = raw_content.removeprefix("Tool observation: ").split("\n[Guardrail Warning:", 1)[0].strip()
+    summary_parts: list[str] = []
+    if tool_name:
+        summary_parts.append(f"tool={tool_name}")
+    try:
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            for key in ("coverage", "issue_posts", "total_posts", "unknown_count"):
+                if key in parsed and parsed[key] is not None:
+                    summary_parts.append(f"{key}={parsed[key]}")
+            items = parsed.get("items")
+            if isinstance(items, list):
+                ids = [str(item["post_id"]) for item in items if isinstance(item, dict) and "post_id" in item][:4]
+                if ids:
+                    summary_parts.append(f"post_ids={ids}")
+            claim_ids = [
+                f"{kind}:{parsed[kind]['claim_id']}"
+                for kind in ("creative", "terms")
+                if isinstance(parsed.get(kind), dict) and "claim_id" in parsed[kind]
+            ]
+            if claim_ids:
+                summary_parts.append(f"claims={claim_ids}")
+    except ValueError:
+        pass
+    if not summary_parts:
+        summary_parts.append(body[:160])
+    return "[Compacted Tool Observation] " + "; ".join(summary_parts)[:240]
+
+
+def _compact_older_observations(messages: list[dict[str, str]], compact_after: int) -> int:
+    """Compact older Tool observation turns while preserving static prefix (messages[0..1]) and recent turns."""
+    obs_indices = [
+        idx
+        for idx in range(2, len(messages))
+        if messages[idx].get("role") == "user" and messages[idx].get("content", "").startswith("Tool observation: ")
+    ]
+    if len(obs_indices) <= compact_after:
+        return 0
+    keep_recent = max(2, compact_after // 2)
+    to_compact = obs_indices[:-keep_recent] if keep_recent < len(obs_indices) else []
+    compacted = 0
+    for idx in to_compact:
+        tool_name: str | None = None
+        if idx - 1 >= 2 and messages[idx - 1].get("role") == "assistant":
+            try:
+                prev_action = json.loads(messages[idx - 1].get("content", ""))
+                if isinstance(prev_action, dict):
+                    tool_name = prev_action.get("name")
+            except ValueError:
+                tool_name = None
+        messages[idx] = {
+            "role": "user",
+            "content": _summarize_observation_message(messages[idx]["content"], tool_name=tool_name),
+        }
+        compacted += 1
+    return compacted
+
+
 class HarnessAgentRuntime:
-    """Execute one case under a 6-component HarnessTree with middleware guardrails."""
+    """Execute one case under an 8-component HarnessTree with middleware guardrails."""
 
     def __init__(self, limits: dict[str, Any] | None = None) -> None:
         self.default_limits = limits or {
@@ -190,15 +250,20 @@ class HarnessAgentRuntime:
         *,
         seed: int = 11,
         gold: dict[str, Any] | None = None,
+        dynamic_context: dict[str, Any] | None = None,
     ) -> ExecutionTrace:
         cfg_limits = limits or self.default_limits
         started = time.monotonic()
+        # Keep messages[0] strictly static per (harness_hash, task_type) for KV prompt caching
         system_prompt = _assemble_system_prompt(harness, case["task_type"])
+        user_payload: dict[str, Any] = {"case": case, "skill": harness.sop_skill}
+        if dynamic_context:
+            user_payload["context"] = dynamic_context
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
             {
                 "role": "user",
-                "content": json.dumps({"case": case, "skill": harness.sop_skill}, ensure_ascii=False),
+                "content": json.dumps(user_payload, ensure_ascii=False),
             },
         ]
         action_schema = resource_json("action.schema.json")
@@ -212,10 +277,13 @@ class HarnessAgentRuntime:
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
+        cached_prompt_tokens = 0
+        compacted_turns = 0
         estimated_cost_usd = 0.0
         invalid_replies = 0
         max_retries = max(0, int(harness.guardrails.get("max_invalid_retries", 1)))
         max_obs_chars = max(256, int(harness.context_policy.get("max_observation_chars", 8000)))
+        compact_after = max(2, int(harness.context_policy.get("compact_history_after_turns", 6)))
         warn_ratio = float(harness.guardrails.get("budget_warning_ratio", 0.75))
         budget_warned = False
         status = "invalid_output"
@@ -227,6 +295,18 @@ class HarnessAgentRuntime:
                 status = "timeout"
                 steps.append({"type": "error", "error": "timeout", "detail": "episode time budget exhausted"})
                 break
+            compacted_now = _compact_older_observations(messages, compact_after)
+            if compacted_now > 0:
+                compacted_turns += compacted_now
+                interventions.append(
+                    GuardrailIntervention(
+                        rule="context_compaction",
+                        action="sanitize",
+                        detail=f"compacted {compacted_now} older tool observation(s)",
+                        step_index=model_calls + 1,
+                        recovered=True,
+                    )
+                )
             model_calls += 1
             try:
                 reply = provider.complete(
@@ -245,6 +325,7 @@ class HarnessAgentRuntime:
                 prompt_tokens += reply.prompt_tokens
                 completion_tokens += reply.completion_tokens
                 total_tokens += reply.total_tokens
+                cached_prompt_tokens += reply.cached_prompt_tokens
                 estimated_cost_usd += reply.estimated_cost_usd
 
                 action = validate_action(reply.payload)
@@ -367,10 +448,25 @@ class HarnessAgentRuntime:
             episode_compat = {"status": status, "answer": answer, "trace": steps}
             grade_dict = grade(case, gold, episode_compat)
 
+        harness_hash = harness.content_hash()
+        otel_attributes = {
+            "gen_ai.system": provider.name,
+            "gen_ai.request.model": provider.model_name,
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": f"harness_solver_{case['task_type']}",
+            "gen_ai.usage.input_tokens": prompt_tokens,
+            "gen_ai.usage.output_tokens": completion_tokens,
+            "gen_ai.usage.cached_input_tokens": cached_prompt_tokens,
+            "harness.hash": harness_hash,
+            "harness.tool_calls": tool_calls,
+            "harness.guardrail_interventions": len(interventions),
+            "harness.compacted_turns": compacted_turns,
+        }
+
         return ExecutionTrace(
             case_id=case["case_id"],
             task_type=case["task_type"],
-            harness_hash=harness.content_hash(),
+            harness_hash=harness_hash,
             status=status,
             answer=answer,
             steps=steps,
@@ -380,7 +476,10 @@ class HarnessAgentRuntime:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
+            cached_prompt_tokens=cached_prompt_tokens,
+            compacted_turns=compacted_turns,
             estimated_cost_usd=round(estimated_cost_usd, 8),
             elapsed_ms=int((time.monotonic() - started) * 1000),
             grade=grade_dict,
+            otel_attributes=otel_attributes,
         )

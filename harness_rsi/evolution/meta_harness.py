@@ -9,6 +9,7 @@ from harness_rsi.evolution.base import (
     CandidateRecord,
     EvolutionContext,
     EvolutionStrategy,
+    summarize_prior_attempts,
 )
 from harness_rsi.models import ExecutionTrace, HarnessPatch, HarnessTree
 
@@ -90,10 +91,12 @@ class MetaHarnessStrategy(EvolutionStrategy):
         proposals: list[tuple[str, HarnessTree, HarnessPatch]] = []
         schema = HarnessPatch.model_json_schema()
         system_prompt = (
-            "You are a Meta-Harness optimizer. Inspect the archived candidates and raw execution traces "
+            "You are a Meta-Harness optimizer. Inspect the archived candidates, prior_attempts, and raw execution traces "
             "and emit a JSON HarnessPatch improving prompts, tool_guidance, sop_skill, or guardrails. "
-            "Never include case IDs (like SYN-*) or memorized answer numbers in skills or prompts."
+            "Include a falsifiable manifesto (failure_evidence, root_cause, target_components, expected_fixes, "
+            "at_risk_regressions). Never include case IDs (like SYN-*) or memorized answer numbers in skills or prompts."
         )
+        prior_attempts = summarize_prior_attempts(archive)
         for idx in range(ctx.candidates_per_round):
             user_msg = json.dumps(
                 {
@@ -101,6 +104,7 @@ class MetaHarnessStrategy(EvolutionStrategy):
                     "candidate_index": idx,
                     "parent_id": parent_id,
                     "archive_summary": fs_candidates[-6:],
+                    "prior_attempts": prior_attempts,
                     "current_harness": parent_harness.canonical_dict(),
                     "raw_trace_diagnostics": raw_diagnostics,
                     "reviewed_feedback": ctx.reviewed_feedback[:4],

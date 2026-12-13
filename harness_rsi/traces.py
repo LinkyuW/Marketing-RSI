@@ -138,6 +138,31 @@ class TraceFilesystem:
         (self.root / "INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         write_json(self.root / "failure_index.json", failure_index)
 
+        accepted = [r for r in entries if r["accepted"] and r["total_cases"] > 0]
+        best = (
+            max(accepted, key=lambda r: (r["pass_rate"], -r["p0_errors"], -r["avg_tokens"]))
+            if accepted
+            else (entries[-1] if entries else None)
+        )
+        overview_lines = [
+            "# Analysis Overview (Experience Observability Digest)",
+            "",
+            f"- **Total Candidates:** {len(entries)} (Accepted: {sum(1 for r in entries if r['accepted'])})",
+        ]
+        if best is not None:
+            overview_lines.append(
+                f"- **Best Incumbent:** `{best['candidate_id']}` (`{best['harness_hash'][:12]}`) — "
+                f"pass={best['passed_cases']}/{best['total_cases']} ({best['pass_rate'] * 100:.1f}%), "
+                f"P0={best['p0_errors']}, avg_tokens={best['avg_tokens']:.1f}"
+            )
+        overview_lines.extend(["", "## Failure Pattern Digest"])
+        if failure_index:
+            for code, cands in sorted(failure_index.items(), key=lambda item: (-len(item[1]), item[0])):
+                overview_lines.append(f"- `{code}`: seen in {len(cands)} candidate(s) ({', '.join(cands[:5])})")
+        else:
+            overview_lines.append("- No failure codes observed across archived feedback traces.")
+        (self.root / "analysis_overview.md").write_text("\n".join(overview_lines) + "\n", encoding="utf-8")
+
     def list_candidates(self) -> list[dict[str, Any]]:
         """Return summary records for all archived candidates."""
         return list(read_json(self._manifest_path)["candidates"])

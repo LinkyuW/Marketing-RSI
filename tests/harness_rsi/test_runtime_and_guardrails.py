@@ -97,7 +97,7 @@ def test_openai_and_ollama_providers_with_mock_transport(monkeypatch: Any) -> No
         return orig_client(**kwargs)
 
     monkeypatch.setattr(httpx, "Client", make_openai_client)
-    oai = OpenAICompatibleProvider({"base_url": "https://mock.local/v1", "api_key": "sk-test", "model": "gpt-4o-mini"})
+    oai = OpenAICompatibleProvider({"base_url": "https://mock.local/v1", "api_key": "sk-test", "model": "gpt-4.1-mini"})
     reply = oai.complete("chat", [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}], {}, {})
     assert reply.payload["answer"] == "ok"
     assert reply.total_tokens == 150

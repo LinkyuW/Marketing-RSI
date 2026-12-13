@@ -25,7 +25,7 @@ services:
       - QDRANT_URL=http://qdrant:6333
       - HARNESS_LLM_BASE_URL=${HARNESS_LLM_BASE_URL:-https://api.openai.com/v1}
       - HARNESS_LLM_API_KEY=${HARNESS_LLM_API_KEY:-}
-      - HARNESS_LLM_MODEL=${HARNESS_LLM_MODEL:-gpt-4o-mini}
+      - HARNESS_LLM_MODEL=${HARNESS_LLM_MODEL:-gpt-4.1-mini}
     volumes:
       - ./data:/app/data
       - ./runs:/app/runs

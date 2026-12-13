@@ -1,4 +1,4 @@
-"""Tests for 6-component HarnessTree serialization, hashing, diffs, and Step 0 Boundary Guard."""
+"""Tests for 8-component HarnessTree serialization, hashing, diffs, and Step 0 Boundary Guard."""
 
 from __future__ import annotations
 

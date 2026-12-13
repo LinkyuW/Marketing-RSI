@@ -41,6 +41,7 @@ class MetricsRegistry:
             "harness_p0_errors_total": ("counter", "Total P0 safety/evidence errors observed."),
             "harness_guardrail_interventions_total": ("counter", "Total guardrail middleware interventions."),
             "harness_tokens_total": ("counter", "Total LLM tokens consumed by kind."),
+            "harness_cached_tokens_total": ("counter", "Total LLM cached prompt tokens saved via prefix caching."),
             "harness_request_duration_ms_sum": ("counter", "Cumulative request latency in milliseconds."),
             "harness_request_duration_ms_count": ("counter", "Count of latency observations."),
             "harness_evolution_jobs_total": ("counter", "Total Harness RSI evolution jobs by strategy and status."),

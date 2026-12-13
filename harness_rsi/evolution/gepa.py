@@ -10,6 +10,7 @@ from harness_rsi.evolution.base import (
     CandidateRecord,
     EvolutionContext,
     EvolutionStrategy,
+    summarize_prior_attempts,
 )
 from harness_rsi.models import ExecutionTrace, HarnessPatch, HarnessTree
 
@@ -64,8 +65,10 @@ class GEPAParetoStrategy(EvolutionStrategy):
         system_prompt = (
             "You are a GEPA reflective harness optimizer. Improve both task accuracy and token/latency "
             "efficiency across the Pareto frontier by mutating solver_prompt, context_policy, sop_skill, "
-            "and guardrails. Never leak case identifiers or memorize numbers."
+            "and guardrails while avoiding failed prior_attempts. Include a falsifiable manifesto. "
+            "Never leak case identifiers or memorize numbers."
         )
+        prior_attempts = summarize_prior_attempts(archive)
         proposals: list[tuple[str, HarnessTree, HarnessPatch]] = []
         for idx in range(ctx.candidates_per_round):
             parent_rec = frontier[idx % len(frontier)]
@@ -89,6 +92,7 @@ class GEPAParetoStrategy(EvolutionStrategy):
                         }
                         for r in frontier
                     ],
+                    "prior_attempts": prior_attempts,
                     "failure_clusters": clusters,
                     "current_harness": parent_harness.canonical_dict(),
                     "reviewed_feedback": ctx.reviewed_feedback[:4],

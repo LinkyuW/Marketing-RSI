@@ -1,4 +1,4 @@
-"""Core data models for the 6-component HarnessTree, traces, objectives, and gating."""
+"""Core data models for the 8-component HarnessTree, traces, objectives, and gating."""
 
 from __future__ import annotations
 
@@ -44,6 +44,18 @@ class ExperienceEntry(BaseModel):
     created_at_utc: str = Field(default_factory=utc_now_iso)
 
 
+class DecisionManifesto(BaseModel):
+    """AHE-style falsifiable decision manifesto attached to every HarnessPatch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    failure_evidence: list[str] = Field(default_factory=list)
+    root_cause: str = ""
+    target_components: list[str] = Field(default_factory=list)
+    expected_fixes: list[str] = Field(default_factory=list)
+    at_risk_regressions: list[str] = Field(default_factory=list)
+
+
 class HarnessPatch(BaseModel):
     """Structured multi-component patch emitted by an EvolutionStrategy."""
 
@@ -51,6 +63,7 @@ class HarnessPatch(BaseModel):
 
     rationale: str = Field(min_length=1, max_length=1000)
     inspected_traces: list[str] = Field(default_factory=list)
+    manifesto: DecisionManifesto | None = None
     solver_prompt: str | None = None
     tool_guidance: dict[str, Any] | None = None
     sop_skill: dict[str, Any] | None = None
@@ -224,9 +237,12 @@ class ExecutionTrace(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_prompt_tokens: int = 0
+    compacted_turns: int = 0
     estimated_cost_usd: float = 0.0
     elapsed_ms: int = 0
     grade: dict[str, Any] | None = None
+    otel_attributes: dict[str, Any] = Field(default_factory=dict)
 
 
 class ObjectiveMetrics(BaseModel):

@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from harness_rsi.models import ExperienceEntry, HarnessPatch
+from harness_rsi.models import DecisionManifesto, ExperienceEntry, HarnessPatch
 from medicalrsi.marketing.contracts import ContractError
 from medicalrsi.marketing.dataset import Dataset
 
@@ -31,6 +31,7 @@ class ProviderReply:
     total_tokens: int = 0
     duration_ms: int = 0
     estimated_cost_usd: float = 0.0
+    cached_prompt_tokens: int = 0
 
 
 class LLMProvider(Protocol):
@@ -74,6 +75,50 @@ def _approx_tokens(messages: list[dict[str, str]], payload: dict[str, Any]) -> t
     p_tok = max(24, prompt_chars // 4)
     c_tok = max(12, completion_chars // 4)
     return p_tok, c_tok, p_tok + c_tok
+
+
+def _supports_strict_json_schema(schema: dict[str, Any]) -> bool:
+    """Return True when schema is compatible with OpenAI strict json_schema Structured Outputs."""
+    if not isinstance(schema, dict) or not schema:
+        return False
+    if schema.get("type") != "object":
+        return False
+
+    def _valid_node(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if any(k in node for k in ("oneOf", "anyOf", "allOf", "$defs")):
+            return False
+        ntype = node.get("type")
+        if ntype == "object":
+            props = node.get("properties")
+            req = node.get("required")
+            if not isinstance(props, dict) or not props:
+                return False
+            if not isinstance(req, list):
+                return False
+            if node.get("additionalProperties") is not False:
+                return False
+            return all(_valid_node(v) for v in props.values())
+        if ntype == "array" and "items" in node:
+            return _valid_node(node["items"])
+        return True
+
+    return _valid_node(schema)
+
+
+def _with_user_schema_hint(messages: list[dict[str, str]], schema: dict[str, Any]) -> list[dict[str, str]]:
+    """Attach JSON schema hint to the final user message without mutating static system prompt prefix."""
+    augmented = [dict(msg) for msg in messages]
+    if not schema:
+        return augmented
+    hint = "\nReturn strictly one JSON object matching this schema:\n" + json.dumps(schema, ensure_ascii=False)
+    for idx in range(len(augmented) - 1, -1, -1):
+        if augmented[idx].get("role") == "user":
+            augmented[idx]["content"] = augmented[idx].get("content", "") + hint
+            return augmented
+    augmented.append({"role": "user", "content": hint.strip()})
+    return augmented
 
 
 def _extract_json_object(raw: str) -> dict[str, Any]:
@@ -315,6 +360,13 @@ class ReplayProvider:
                     "while compacting system prompt and observation window to reduce token overhead."
                 ),
                 inspected_traces=inspected,
+                manifesto=DecisionManifesto(
+                    failure_evidence=inspected[:4],
+                    root_cause="Denominator drift (wrong_count) and unknown version folding (wrong_bucket) plus bloated context observations.",
+                    target_components=["solver_prompt", "sop_skill", "guardrails", "context_policy"],
+                    expected_fixes=["wrong_count", "wrong_bucket", "token_overhead"],
+                    at_risk_regressions=["insufficient_data_over_truncation"],
+                ),
                 solver_prompt=compact_prompt,
                 sop_skill=base_skill,
                 guardrails=base_guardrails,
@@ -327,6 +379,13 @@ class ReplayProvider:
                 patch = HarnessPatch(
                     rationale="Harness2 general branch: tighten SOP checks and denominator/version notes.",
                     inspected_traces=inspected,
+                    manifesto=DecisionManifesto(
+                        failure_evidence=inspected[:4],
+                        root_cause="Missing explicit SOP checks for canonical denominators and unknown version separation.",
+                        target_components=["sop_skill", "solver_prompt"],
+                        expected_fixes=["wrong_count", "wrong_bucket"],
+                        at_risk_regressions=["extra_tool_calls"],
+                    ),
                     sop_skill=base_skill,
                     solver_prompt=(
                         harness.solver_prompt
@@ -345,6 +404,13 @@ class ReplayProvider:
                 patch = HarnessPatch(
                     rationale="Harness2 domain branch: enable deterministic denominator & unknown-bucket guardrail verifiers.",
                     inspected_traces=inspected,
+                    manifesto=DecisionManifesto(
+                        failure_evidence=inspected[:4],
+                        root_cause="Runtime pre-final verifiers disabled for denominator_integrity and unknown_bucket_separation.",
+                        target_components=["guardrails", "tool_guidance"],
+                        expected_fixes=["wrong_count", "wrong_bucket"],
+                        at_risk_regressions=["invalid_output_retries"],
+                    ),
                     guardrails=base_guardrails,
                     tool_guidance=base_guidance,
                 )
@@ -372,6 +438,13 @@ class ReplayProvider:
             patch = HarnessPatch(
                 rationale="Harness2 Propose-Probe-Compose: merge verified general SOP + domain guardrails + Experience Library R.",
                 inspected_traces=inspected,
+                manifesto=DecisionManifesto(
+                    failure_evidence=inspected[:4],
+                    root_cause="Combined SOP omission and disabled deterministic denominator/version verifiers.",
+                    target_components=["sop_skill", "guardrails", "tool_guidance", "experience_memory"],
+                    expected_fixes=["wrong_count", "wrong_bucket"],
+                    at_risk_regressions=["prompt_token_growth"],
+                ),
                 sop_skill=base_skill,
                 guardrails=base_guardrails,
                 tool_guidance=base_guidance,
@@ -395,6 +468,13 @@ class ReplayProvider:
                 "(wrong_bucket) by updating SOP checks, tool guidance, and deterministic runtime guardrails."
             ),
             inspected_traces=inspected,
+            manifesto=DecisionManifesto(
+                failure_evidence=inspected[:4],
+                root_cause="Trace inspection isolated wrong_count denominator drift and wrong_bucket unknown merging.",
+                target_components=["sop_skill", "guardrails", "tool_guidance"],
+                expected_fixes=sorted(failure_codes) or ["wrong_count", "wrong_bucket"],
+                at_risk_regressions=["guardrail_retry_latency"],
+            ),
             sop_skill=base_skill,
             guardrails=base_guardrails,
             tool_guidance=base_guidance,
@@ -508,12 +588,13 @@ class OpenAICompatibleProvider:
             os.environ.get("HARNESS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or openai_cfg.get("api_key") or ""
         )
         self.model_name = str(
-            os.environ.get("HARNESS_LLM_MODEL") or openai_cfg.get("model") or "gpt-4o-mini"
+            os.environ.get("HARNESS_LLM_MODEL") or openai_cfg.get("model") or "gpt-4.1-mini"
         )
         self.temperature = float(openai_cfg.get("temperature", 0.0))
         self.max_retries = int(openai_cfg.get("max_retries", 2))
-        self.cost_per_1k_prompt = float(openai_cfg.get("cost_per_1k_prompt_usd", 0.00015))
-        self.cost_per_1k_completion = float(openai_cfg.get("cost_per_1k_completion_usd", 0.0006))
+        self.structured_outputs = bool(openai_cfg.get("structured_outputs", True))
+        self.cost_per_1k_prompt = float(openai_cfg.get("cost_per_1k_prompt_usd", 0.0004))
+        self.cost_per_1k_completion = float(openai_cfg.get("cost_per_1k_completion_usd", 0.0016))
 
     def identity(self) -> dict[str, Any]:
         return {
@@ -521,6 +602,7 @@ class OpenAICompatibleProvider:
             "base_url": self.base_url,
             "model": self.model_name,
             "configured": bool(self.api_key),
+            "structured_outputs": self.structured_outputs,
         }
 
     def complete(
@@ -534,28 +616,47 @@ class OpenAICompatibleProvider:
             raise ProviderError("OpenAICompatibleProvider missing API key (HARNESS_LLM_API_KEY or OPENAI_API_KEY)")
         started = time.monotonic()
         timeout_s = max(1.0, float(context.get("timeout", 60.0)))
-        augmented = [dict(msg) for msg in messages]
-        if augmented and augmented[0].get("role") == "system":
-            augmented[0]["content"] += "\nReturn strictly one JSON object matching this schema:\n" + json.dumps(
-                schema, ensure_ascii=False
-            )
-        req_body: dict[str, Any] = {
-            "model": self.model_name,
-            "messages": augmented,
-            "temperature": self.temperature,
-            "response_format": {"type": "json_object"},
-        }
+        use_strict = self.structured_outputs and _supports_strict_json_schema(schema)
+        if use_strict:
+            req_messages = [dict(msg) for msg in messages]
+            response_format: dict[str, Any] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": f"harness_{role}",
+                    "strict": True,
+                    "schema": schema,
+                },
+            }
+        else:
+            req_messages = _with_user_schema_hint(messages, schema)
+            response_format = {"type": "json_object"}
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        schema_fallback_used = False
         last_err: Exception | None = None
-        for attempt in range(self.max_retries + 1):
+        attempt = 0
+        while attempt <= self.max_retries:
+            req_body: dict[str, Any] = {
+                "model": self.model_name,
+                "messages": req_messages,
+                "temperature": self.temperature,
+                "response_format": response_format,
+            }
             try:
                 with httpx.Client(timeout=timeout_s) as client:
                     resp = client.post(f"{self.base_url}/chat/completions", json=req_body, headers=headers)
+                    if resp.status_code in {400, 422} and use_strict and not schema_fallback_used:
+                        schema_fallback_used = True
+                        use_strict = False
+                        req_messages = _with_user_schema_hint(messages, schema)
+                        response_format = {"type": "json_object"}
+                        continue
                     if resp.status_code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
-                        time.sleep(0.5 * (2**attempt))
+                        attempt += 1
+                        time.sleep(0.5 * (2 ** (attempt - 1)))
                         continue
                     resp.raise_for_status()
                     data = resp.json()
@@ -564,7 +665,8 @@ class OpenAICompatibleProvider:
                 last_err = exc
                 if attempt >= self.max_retries:
                     raise ProviderError(f"OpenAI-compatible request failed: {exc}") from exc
-                time.sleep(0.5 * (2**attempt))
+                attempt += 1
+                time.sleep(0.5 * (2 ** (attempt - 1)))
         else:
             raise ProviderError(f"OpenAI-compatible request failed: {last_err}")
 
@@ -577,6 +679,8 @@ class OpenAICompatibleProvider:
         p_tok = int(usage.get("prompt_tokens") or 0)
         c_tok = int(usage.get("completion_tokens") or 0)
         t_tok = int(usage.get("total_tokens") or (p_tok + c_tok))
+        prompt_details = usage.get("prompt_tokens_details") or {}
+        cached_tok = int(prompt_details.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or 0)
         cost = (p_tok / 1000.0) * self.cost_per_1k_prompt + (c_tok / 1000.0) * self.cost_per_1k_completion
         return ProviderReply(
             payload=parsed,
@@ -585,6 +689,7 @@ class OpenAICompatibleProvider:
             total_tokens=t_tok,
             duration_ms=int((time.monotonic() - started) * 1000),
             estimated_cost_usd=round(cost, 8),
+            cached_prompt_tokens=cached_tok,
         )
 
 

@@ -25,14 +25,13 @@ backend = [
   "fastapi>=0.115",
   "uvicorn>=0.30",
   "pydantic>=2.7",
-  "pydantic-ai-slim>=2.0",
   "qdrant-client>=1.12",
   "redis>=5.2",
   "rank-bm25>=0.2.2",
   "sse-starlette>=2.2",
 ]
 dev = [
-  "pytest>=8.3,<9",
+  "pytest>=8.3",
   "ruff>=0.6",
   "fakeredis>=2.26",
 ]

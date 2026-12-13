@@ -2,6 +2,15 @@ let lastReceiptId = null;
 let selectedJobId = null;
 let activeEventSource = null;
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
@@ -26,9 +35,13 @@ document.querySelectorAll(".tab").forEach((btn) => {
 
 async function loadStatus() {
   const ready = await api("/readyz");
+  const comps = ready.harness_components || 8;
+  const skillsCnt = ready.skills_count ?? 0;
+  const mcpEp = ready.mcp_endpoint || "/mcp";
   document.getElementById("status-line").textContent =
-    `Dataset: ${ready.dataset_id} · Provider: ${ready.provider} · Stable: ${ready.stable_version_id}` +
-    (ready.canary_version_id ? ` · Canary: ${ready.canary_version_id} (${ready.canary_weight}%)` : "");
+    `Dataset: ${ready.dataset_id} · Provider: ${ready.provider} · ${comps}-Component · Stable: ${ready.stable_version_id}` +
+    (ready.canary_version_id ? ` · Canary: ${ready.canary_version_id} (${ready.canary_weight}%)` : "") +
+    ` · Skills: ${skillsCnt} · MCP: ${mcpEp}`;
 }
 
 // 1. Multi-Agent Orchestrator, 3-Tier Memory, Dynamic Skills & 4D Judge
@@ -114,15 +127,15 @@ async function refreshReceipts() {
   if (!data.items.length) { el.textContent = "暂无回执"; return; }
   el.innerHTML = data.items.map((r) => `
     <div class="item-card">
-      <span class="badge ${r.p0_error ? "danger" : "ok"}">${r.version_id} (${r.route_bucket})</span>
-      <strong>${r.receipt_id.slice(0, 12)}</strong> · ${r.endpoint} · ${r.total_tokens} tok
-      <div style="color:#94a3b8;font-size:0.8rem">status=${r.status}, guardrails=${r.guardrail_interventions}, p0=${r.p0_error}</div>
+      <span class="badge ${r.p0_error ? "danger" : "ok"}">${escapeHtml(r.version_id)} (${escapeHtml(r.route_bucket)})</span>
+      <strong>${escapeHtml(String(r.receipt_id).slice(0, 12))}</strong> · ${escapeHtml(r.endpoint)} · ${Number(r.total_tokens || 0)} tok
+      <div style="color:#94a3b8;font-size:0.8rem">status=${escapeHtml(r.status)}, guardrails=${Number(r.guardrail_interventions || 0)}, p0=${Boolean(r.p0_error)}</div>
     </div>
   `).join("");
 }
 document.getElementById("refresh-receipts").addEventListener("click", refreshReceipts);
 
-// 2. Harness Registry & Diff
+// 2. Harness Registry, Diff & AAIF Skills Progressive Disclosure
 async function refreshHarnesses() {
   const data = await api("/api/v1/harnesses");
   const versions = data.items;
@@ -132,11 +145,11 @@ async function refreshHarnesses() {
     <tbody>
       ${versions.map((v) => `
         <tr>
-          <td><strong>${v.version_id}</strong></td>
-          <td>${v.strategy}</td>
-          <td><span class="badge ${v.status === "active_stable" ? "ok" : v.status === "rolled_back" ? "danger" : "warn"}">${v.status}</span></td>
-          <td><code>${v.harness_hash.slice(0, 12)}</code></td>
-          <td>${v.status !== "active_stable" ? `<button class="btn small promote-btn" data-v="${v.version_id}">上线</button>` : "当前 Stable"}</td>
+          <td><strong>${escapeHtml(v.version_id)}</strong></td>
+          <td>${escapeHtml(v.strategy)}</td>
+          <td><span class="badge ${v.status === "active_stable" ? "ok" : v.status === "rolled_back" ? "danger" : "warn"}">${escapeHtml(v.status)}</span></td>
+          <td><code>${escapeHtml(String(v.harness_hash).slice(0, 12))}</code></td>
+          <td>${v.status !== "active_stable" ? `<button class="btn small promote-btn" data-v="${escapeHtml(v.version_id)}">上线</button>` : "当前 Stable"}</td>
         </tr>
       `).join("")}
     </tbody>
@@ -153,7 +166,7 @@ async function refreshHarnesses() {
     const sel = document.getElementById(selId);
     const prev = sel.value;
     const allowNone = selId === "route-canary" || selId === "route-shadow";
-    sel.innerHTML = (allowNone ? '<option value="">(无)</option>' : "") + ids.map((id) => `<option value="${id}">${id}</option>`).join("");
+    sel.innerHTML = (allowNone ? '<option value="">(无)</option>' : "") + ids.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(id)}</option>`).join("");
     if (prev && ids.includes(prev)) sel.value = prev;
   }
   if (ids.length > 1) {
@@ -162,10 +175,54 @@ async function refreshHarnesses() {
   }
 }
 
+async function inspectSkill(skillId) {
+  const detailBox = document.getElementById("skill-detail");
+  const refsBox = document.getElementById("skill-refs");
+  try {
+    const skill = await api(`/api/v1/skills/${encodeURIComponent(skillId)}`);
+    detailBox.textContent =
+      `[Level 2: ${skill.name} / ${skill.skill_id}] (${skill.format_standard})\n` +
+      `Description: ${skill.description}\n` +
+      `Allowed Tools: ${(skill.allowed_tools || []).join(", ") || "all"}\n\n` +
+      `${skill.content}`;
+    const refs = skill.references || [];
+    refsBox.innerHTML = refs.length
+      ? refs.map((ref) => `<button class="btn small chip skill-ref-btn" data-skill="${escapeHtml(skill.skill_id)}" data-ref="${escapeHtml(ref)}">Level 3 Reference: ${escapeHtml(ref)}</button>`).join("")
+      : '<span style="color:#94a3b8;font-size:0.82rem">无额外参考文件</span>';
+    refsBox.querySelectorAll(".skill-ref-btn").forEach((rb) => {
+      rb.addEventListener("click", async () => {
+        const refRes = await api(`/api/v1/skills/${encodeURIComponent(rb.dataset.skill)}/references/${rb.dataset.ref}`);
+        detailBox.textContent = `[Level 3 Reference: ${rb.dataset.skill}/${rb.dataset.ref}]\n\n${refRes.content}`;
+      });
+    });
+  } catch (err) {
+    detailBox.textContent = `加载 Skill 失败: ${err.message}`;
+  }
+}
+
+async function refreshSkills() {
+  const listEl = document.getElementById("skills-list");
+  if (!listEl) return;
+  const data = await api("/api/v1/skills");
+  const items = data.items || [];
+  if (!items.length) {
+    listEl.textContent = "暂无已注册 Skill";
+    return;
+  }
+  listEl.innerHTML = items.map((s) => `
+    <button class="btn chip skill-btn" data-skill="${escapeHtml(s.skill_id)}">
+      ${escapeHtml(s.display_name || s.name)} (${escapeHtml(s.skill_id)})
+    </button>
+  `).join("");
+  listEl.querySelectorAll(".skill-btn").forEach((btn) => {
+    btn.addEventListener("click", () => inspectSkill(btn.dataset.skill));
+  });
+}
+
 document.getElementById("run-diff").addEventListener("click", async () => {
   const l = document.getElementById("diff-left").value;
   const r = document.getElementById("diff-right").value;
-  const diff = await api(`/api/v1/harnesses/${l}/diff/${r}`);
+  const diff = await api(`/api/v1/harnesses/${encodeURIComponent(l)}/diff/${encodeURIComponent(r)}`);
   const blocks = Object.entries(diff.diffs).map(([file, patch]) => `=== ${file} ===\n${patch}`).join("\n");
   document.getElementById("diff-viewer").textContent = blocks || "两个版本完全一致。";
 });
@@ -177,7 +234,7 @@ function subscribeJob(jobId) {
   if (activeEventSource) activeEventSource.close();
   const log = document.getElementById("sse-log");
   log.textContent = `连接 SSE 流 (${jobId})...\n`;
-  activeEventSource = new EventSource(`/api/v1/evolution/jobs/${jobId}/events`);
+  activeEventSource = new EventSource(`/api/v1/evolution/jobs/${encodeURIComponent(jobId)}/events`);
   const onAny = (ev) => {
     try {
       const row = JSON.parse(ev.data);
@@ -198,15 +255,15 @@ async function refreshJobs() {
   if (!data.items.length) { el.textContent = "暂无任务"; return; }
   el.innerHTML = data.items.map((j) => `
     <div class="item-card">
-      <span class="badge ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "danger" : "warn"}">${j.status}</span>
-      <strong>${j.job_id}</strong> · ${j.strategy} · base=${j.base_version_id} → out=${j.produced_version_id || "-"}
-      <button class="btn small view-job-btn" data-j="${j.job_id}" style="float:right">查看</button>
+      <span class="badge ${j.status === "succeeded" ? "ok" : j.status === "failed" ? "danger" : "warn"}">${escapeHtml(j.status)}</span>
+      <strong>${escapeHtml(j.job_id)}</strong> · ${escapeHtml(j.strategy)} · base=${escapeHtml(j.base_version_id)} → out=${escapeHtml(j.produced_version_id || "-")}
+      <button class="btn small view-job-btn" data-j="${escapeHtml(j.job_id)}" style="float:right">查看</button>
     </div>
   `).join("");
   el.querySelectorAll(".view-job-btn").forEach((b) => {
     b.addEventListener("click", async () => {
       subscribeJob(b.dataset.j);
-      const full = await api(`/api/v1/evolution/jobs/${b.dataset.j}`);
+      const full = await api(`/api/v1/evolution/jobs/${encodeURIComponent(b.dataset.j)}`);
       document.getElementById("evo-holdout-btn").disabled = full.status !== "succeeded";
     });
   });
@@ -233,7 +290,7 @@ document.getElementById("evo-holdout-btn").addEventListener("click", async () =>
   const box = document.getElementById("holdout-box");
   box.textContent = "正在运行独立 Holdout A/B 评测与完整性校验...";
   try {
-    const res = await api(`/api/v1/evolution/jobs/${selectedJobId}/evaluate-holdout`, { method: "POST" });
+    const res = await api(`/api/v1/evolution/jobs/${encodeURIComponent(selectedJobId)}/evaluate-holdout`, { method: "POST" });
     box.textContent = JSON.stringify(res.metrics, null, 2);
   } catch (err) {
     box.textContent = `Holdout 评测失败: ${err.message}`;
@@ -255,12 +312,12 @@ async function refreshRoutingAndSuite() {
 
   const breaker = await api("/api/v1/circuit-breaker/events");
   document.getElementById("breaker-events").innerHTML = breaker.items.length
-    ? breaker.items.map((e) => `<div class="item-card"><span class="badge danger">TRIP</span>${e.canary_version_id} → ${e.fallback_version_id}: ${e.reason}</div>`).join("")
+    ? breaker.items.map((e) => `<div class="item-card"><span class="badge danger">TRIP</span>${escapeHtml(e.canary_version_id)} → ${escapeHtml(e.fallback_version_id)}: ${escapeHtml(e.reason)}</div>`).join("")
     : "无熔断触发记录";
 
   const suite = await api("/api/v1/regression-suite");
   document.getElementById("regression-list").innerHTML = suite.items.length
-    ? suite.items.map((c) => `<div class="item-card"><strong>${c.case_id}</strong> [${c.task_type}] · ${c.origin} · ${c.failure_codes.join(", ")}</div>`).join("")
+    ? suite.items.map((c) => `<div class="item-card"><strong>${escapeHtml(c.case_id)}</strong> [${escapeHtml(c.task_type)}] · ${escapeHtml(c.origin)} · ${escapeHtml((c.failure_codes || []).join(", "))}</div>`).join("")
     : "暂无回归用例";
 }
 
@@ -270,15 +327,15 @@ async function refreshFeedback() {
   el.innerHTML = fb.items.length
     ? fb.items.map((f) => `
       <div class="item-card">
-        <span class="badge ${f.status === "approved" ? "ok" : f.status === "rejected" ? "danger" : "warn"}">${f.status}</span>
-        <strong>${f.category}</strong> · ${f.issue} → ${f.correction}
-        ${f.status === "pending" ? `<button class="btn small approve-fb" data-f="${f.feedback_id}">采纳为 Harness 改进</button>` : ""}
+        <span class="badge ${f.status === "approved" ? "ok" : f.status === "rejected" ? "danger" : "warn"}">${escapeHtml(f.status)}</span>
+        <strong>${escapeHtml(f.category)}</strong> · ${escapeHtml(f.issue)} → ${escapeHtml(f.correction)}
+        ${f.status === "pending" ? `<button class="btn small approve-fb" data-f="${escapeHtml(f.feedback_id)}">采纳为 Harness 改进</button>` : ""}
       </div>
     `).join("")
     : "暂无待审核纠错";
   el.querySelectorAll(".approve-fb").forEach((b) => {
     b.addEventListener("click", async () => {
-      await api(`/api/v1/feedback/${b.dataset.f}/review`, { method: "POST", body: JSON.stringify({ decision: "approve", target: "harness" }) });
+      await api(`/api/v1/feedback/${encodeURIComponent(b.dataset.f)}/review`, { method: "POST", body: JSON.stringify({ decision: "approve", target: "harness" }) });
       await refreshFeedback();
     });
   });
@@ -312,6 +369,7 @@ document.getElementById("mine-btn").addEventListener("click", async () => {
 async function refreshAll() {
   await loadStatus();
   await refreshHarnesses();
+  await refreshSkills();
   await refreshReceipts();
   await refreshJobs();
   await refreshRoutingAndSuite();

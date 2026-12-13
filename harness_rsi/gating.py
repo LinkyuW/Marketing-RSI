@@ -143,14 +143,58 @@ def check_boundary_guard(
         ip = candidate.intent_policy
         if not isinstance(ip, dict) or ip.get("schema_version") != 1:
             return GateStepResult(step="boundary_guard", passed=False, detail="intent_policy must specify schema_version=1")
+        for key in ("llm_weight", "embedding_weight", "pattern_weight", "min_confidence", "compound_threshold"):
+            if key in ip:
+                val = ip[key]
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0.0 <= float(val) <= 1.0:
+                    return GateStepResult(
+                        step="boundary_guard",
+                        passed=False,
+                        detail=f"intent_policy.{key} must be a number in [0.0, 1.0]",
+                    )
+        if "escalation_keywords" in ip and (
+            not isinstance(ip["escalation_keywords"], list)
+            or not all(isinstance(item, str) for item in ip["escalation_keywords"])
+        ):
+            return GateStepResult(
+                step="boundary_guard",
+                passed=False,
+                detail="intent_policy.escalation_keywords must be a list of strings",
+            )
     if candidate.rag_policy:
         rp = candidate.rag_policy
         if not isinstance(rp, dict) or rp.get("schema_version") != 1:
             return GateStepResult(step="boundary_guard", passed=False, detail="rag_policy must specify schema_version=1")
+        int_bounds = {
+            "subquery_count": (1, 8),
+            "top_k_per_subquery": (1, 50),
+            "rerank_top_n": (1, 20),
+            "rrf_k": (1, 200),
+        }
+        for key, (lo, hi) in int_bounds.items():
+            if key in rp:
+                val = rp[key]
+                if type(val) is not int or not lo <= val <= hi:
+                    return GateStepResult(
+                        step="boundary_guard",
+                        passed=False,
+                        detail=f"rag_policy.{key} must be an integer in [{lo}, {hi}]",
+                    )
+        for key in ("dense_weight", "bm25_weight"):
+            if key in rp:
+                val = rp[key]
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0.0 <= float(val) <= 1.0:
+                    return GateStepResult(
+                        step="boundary_guard",
+                        passed=False,
+                        detail=f"rag_policy.{key} must be a number in [0.0, 1.0]",
+                    )
 
     text_surfaces: list[tuple[str, str]] = [
         ("solver_prompt", candidate.solver_prompt),
         ("tool_guidance", json.dumps(candidate.tool_guidance, ensure_ascii=False)),
+        ("intent_policy", json.dumps(candidate.intent_policy, ensure_ascii=False)),
+        ("rag_policy", json.dumps(candidate.rag_policy, ensure_ascii=False)),
         *[("sop_skill.note", note) for note in candidate.sop_skill.get("notes", [])],
         *[
             ("experience_memory", f"{entry.cue} {entry.lesson}")

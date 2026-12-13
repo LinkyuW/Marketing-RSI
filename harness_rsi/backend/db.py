@@ -682,7 +682,9 @@ class ControlPlaneDB:
                 """,
                 (
                     status,
-                    json.dumps(result, ensure_ascii=False) if result is not None else current["result"] and json.dumps(current["result"], ensure_ascii=False),
+                    json.dumps(result, ensure_ascii=False)
+                    if result is not None
+                    else (json.dumps(current["result"], ensure_ascii=False) if current["result"] is not None else None),
                     error if error is not None else current["error"],
                     produced_version_id if produced_version_id is not None else current["produced_version_id"],
                     started_at,

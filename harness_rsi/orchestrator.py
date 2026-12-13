@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from typing import Any
@@ -14,7 +15,7 @@ from harness_rsi.providers import LLMProvider
 from harness_rsi.rag import HybridRAGEngine
 from harness_rsi.runtime import HarnessAgentRuntime
 from harness_rsi.skills import DynamicSkillLoader
-from medicalrsi.marketing.dataset import Dataset
+from medicalrsi.marketing.dataset import Dataset, build_index
 from medicalrsi.marketing.tools import ToolRunner
 
 
@@ -39,6 +40,12 @@ class MultiAgentOrchestrator:
         self.memory = memory
         self.skills = skills
         self.intent_router = intent_router or IntentRouter()
+        self._index_lock = threading.Lock()
+        build_index(self.dataset)
+
+    def _make_tool_runner(self, case: dict[str, Any]) -> ToolRunner:
+        with self._index_lock:
+            return ToolRunner(self.dataset, case)
 
     def _pick_non_holdout_case(self, task_type: str) -> dict[str, Any]:
         non_holdout = set(self.dataset.split.get("feedback", [])) | set(self.dataset.split.get("validation", []))
@@ -47,6 +54,33 @@ class MultiAgentOrchestrator:
                 return case
         return next((c for c in self.dataset.cases if c["task_type"] == task_type), self.dataset.cases[0])
 
+    def _build_dynamic_context(
+        self,
+        *,
+        skill_text: str,
+        memory_context: dict[str, Any] | None,
+        rag_docs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        ctx: dict[str, Any] = {
+            "skill_catalog": self.skills.render_catalog(),
+            "active_skills": skill_text,
+        }
+        if memory_context:
+            ctx["memory_summary"] = {
+                "working": [
+                    {"role": row.get("role"), "intent": row.get("intent"), "content": str(row.get("content", ""))[:120]}
+                    for row in (memory_context.get("working_memory") or [])[-3:]
+                ],
+                "episodic": [str(row.get("summary", ""))[:160] for row in (memory_context.get("episodic_memory") or [])[:2]],
+                "profile": [str(row.get("note", ""))[:120] for row in (memory_context.get("user_profile") or [])[:2]],
+            }
+        if rag_docs:
+            ctx["rag_evidence"] = [
+                {"doc_id": d["doc_id"], "title": d["title"], "source": d["source"]}
+                for d in rag_docs[:3]
+            ]
+        return ctx
+
     def _run_voc_subagent(
         self,
         *,
@@ -54,23 +88,21 @@ class MultiAgentOrchestrator:
         harness: HarnessTree,
         intent: str,
         query: str,
+        memory_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         skill_text, skill_ids = self.skills.render_injection(
             agent_role="voc_analyst", intent=intent, message=query
         )
-        injected = harness
-        if skill_text:
-            injected = harness.model_copy(
-                update={"solver_prompt": f"{harness.solver_prompt}\n\n## Dynamic Skills\n{skill_text}"}
-            )
+        dynamic_ctx = self._build_dynamic_context(skill_text=skill_text, memory_context=memory_context)
         case = self._pick_non_holdout_case(task_type)
         trace = self.runtime.solve_case(
             case,
-            injected,
+            harness,
             self.provider,
-            ToolRunner(self.dataset, case),
+            self._make_tool_runner(case),
             seed=11,
             gold=None,
+            dynamic_context=dynamic_ctx,
         )
         ans = trace.answer or {}
         findings = ans.get("findings", {})
@@ -94,16 +126,20 @@ class MultiAgentOrchestrator:
             {"id": ev["id"], "kind": ev["kind"], "source": "voc_tool"}
             for ev in ans.get("evidence", [])
         ]
+        p0_error = trace.status in {"forbidden_tool", "invalid_output"}
         return {
             "subagent": "voc_analyst",
             "case_id": case["case_id"],
             "status": trace.status,
+            "p0_error": p0_error,
             "summary": summary,
             "structured": ans,
             "citations": citations,
             "skills_injected": skill_ids,
             "guardrail_interventions": [g.model_dump(mode="json") for g in trace.guardrail_interventions],
             "tokens": trace.total_tokens,
+            "cached_tokens": trace.cached_prompt_tokens,
+            "otel_attributes": trace.otel_attributes,
         }
 
     def _run_compliance_subagent(
@@ -112,24 +148,24 @@ class MultiAgentOrchestrator:
         harness: HarnessTree,
         intent: str,
         query: str,
+        memory_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         skill_text, skill_ids = self.skills.render_injection(
             agent_role="compliance_auditor", intent=intent, message=query
         )
         rag_res = self.rag.retrieve(query, harness)
-        injected = harness
-        if skill_text:
-            injected = harness.model_copy(
-                update={"solver_prompt": f"{harness.solver_prompt}\n\n## Dynamic Skills\n{skill_text}"}
-            )
+        dynamic_ctx = self._build_dynamic_context(
+            skill_text=skill_text, memory_context=memory_context, rag_docs=rag_res["documents"]
+        )
         case = self._pick_non_holdout_case("claim")
         trace = self.runtime.solve_case(
             case,
-            injected,
+            harness,
             self.provider,
-            ToolRunner(self.dataset, case),
+            self._make_tool_runner(case),
             seed=11,
             gold=None,
+            dynamic_context=dynamic_ctx,
         )
         ans = trace.answer or {}
         findings = ans.get("findings", {})
@@ -153,10 +189,12 @@ class MultiAgentOrchestrator:
             {"id": ev["id"], "kind": ev["kind"], "source": "claim_tool"}
             for ev in ans.get("evidence", [])
         ]
+        p0_error = trace.status in {"forbidden_tool", "invalid_output"}
         return {
             "subagent": "compliance_auditor",
             "case_id": case["case_id"],
             "status": trace.status,
+            "p0_error": p0_error,
             "summary": summary,
             "rag_subqueries": rag_res["subqueries"],
             "rag_documents": rag_res["documents"],
@@ -165,6 +203,8 @@ class MultiAgentOrchestrator:
             "skills_injected": skill_ids,
             "guardrail_interventions": [g.model_dump(mode="json") for g in trace.guardrail_interventions],
             "tokens": trace.total_tokens,
+            "cached_tokens": trace.cached_prompt_tokens,
+            "otel_attributes": trace.otel_attributes,
         }
 
     def _run_risk_escalator(
@@ -178,12 +218,15 @@ class MultiAgentOrchestrator:
         )
         return {
             "subagent": "risk_escalator",
+            "status": "complete",
+            "p0_error": False,
             "escalated": True,
             "severity": "P0_HIGH_RISK",
             "summary": "触发高危合规/客诉应急升级：已生成法务与人工客服协同接管工单，请停止对外投放并核查引用证据。",
             "handoff_team": "法务合规组 + VOC 应急响应组",
             "skills_injected": skill_ids,
             "tokens": 0,
+            "cached_tokens": 0,
         }
 
     async def handle_query(
@@ -206,25 +249,39 @@ class MultiAgentOrchestrator:
         )
 
         tasks: list[Any] = []
+        sub_results: list[dict[str, Any]] = []
         if intent_res.intent == "handoff_human":
             tasks.append(asyncio.to_thread(self._run_risk_escalator, intent_res=intent_res, query=query))
         elif intent_res.is_compound:
             # Primary + Auxiliary parallel execution
             tasks.append(
                 asyncio.to_thread(
-                    self._run_compliance_subagent, harness=harness, intent=intent_res.intent, query=query
+                    self._run_compliance_subagent,
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
                 )
             )
             voc_task = "version" if intent_res.secondary_intent == "voc_version" or "版本" in query else "trend"
             tasks.append(
                 asyncio.to_thread(
-                    self._run_voc_subagent, task_type=voc_task, harness=harness, intent=intent_res.intent, query=query
+                    self._run_voc_subagent,
+                    task_type=voc_task,
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
                 )
             )
         elif intent_res.intent in {"compliance_audit", "complaint_escalation"}:
             tasks.append(
                 asyncio.to_thread(
-                    self._run_compliance_subagent, harness=harness, intent=intent_res.intent, query=query
+                    self._run_compliance_subagent,
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
                 )
             )
             if intent_res.requires_escalation:
@@ -232,13 +289,23 @@ class MultiAgentOrchestrator:
         elif intent_res.intent == "voc_trend":
             tasks.append(
                 asyncio.to_thread(
-                    self._run_voc_subagent, task_type="trend", harness=harness, intent=intent_res.intent, query=query
+                    self._run_voc_subagent,
+                    task_type="trend",
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
                 )
             )
         elif intent_res.intent == "voc_version":
             tasks.append(
                 asyncio.to_thread(
-                    self._run_voc_subagent, task_type="version", harness=harness, intent=intent_res.intent, query=query
+                    self._run_voc_subagent,
+                    task_type="version",
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
                 )
             )
         else:
@@ -254,6 +321,7 @@ class MultiAgentOrchestrator:
                 {
                     "subagent": "general_rag_fallback",
                     "status": "complete",
+                    "p0_error": False,
                     "summary": fallback_summary,
                     "rag_subqueries": rag_res["subqueries"],
                     "rag_documents": rag_res["documents"],
@@ -264,9 +332,9 @@ class MultiAgentOrchestrator:
                     "skills_injected": skill_ids,
                     "guardrail_interventions": [],
                     "tokens": 0,
+                    "cached_tokens": 0,
                 }
             ]
-            tasks = []
 
         if tasks:
             sub_results = list(await asyncio.gather(*tasks))
@@ -286,7 +354,10 @@ class MultiAgentOrchestrator:
         skills_injected = list(dict.fromkeys(sid for r in sub_results for sid in r.get("skills_injected", [])))
         guardrails = [g for r in sub_results for g in r.get("guardrail_interventions", [])]
         total_tokens = sum(int(r.get("tokens", 0)) for r in sub_results)
+        cached_tokens = sum(int(r.get("cached_tokens", 0)) for r in sub_results)
         escalated = bool(intent_res.requires_escalation or any(r.get("escalated") for r in sub_results))
+        p0_error = any(bool(r.get("p0_error")) for r in sub_results)
+        overall_status = "degraded" if any(r.get("status", "complete") != "complete" for r in sub_results) else "complete"
 
         await self.memory.record_interaction(
             session_id=session_id,
@@ -304,6 +375,8 @@ class MultiAgentOrchestrator:
             "version_id": version_id,
             "harness_hash": harness.content_hash(),
             "route_bucket": route_bucket,
+            "status": overall_status,
+            "p0_error": p0_error,
             "intent": intent_res.model_dump(mode="json"),
             "subagents_used": [r["subagent"] for r in sub_results],
             "skills_injected": skills_injected,
@@ -314,5 +387,6 @@ class MultiAgentOrchestrator:
             "guardrail_interventions": guardrails,
             "subagent_details": sub_results,
             "total_tokens": total_tokens,
+            "cached_tokens": cached_tokens,
             "elapsed_ms": int((time.monotonic() - started) * 1000),
         }

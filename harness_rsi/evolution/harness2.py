@@ -10,8 +10,10 @@ from harness_rsi.evolution.base import (
     CandidateRecord,
     EvolutionContext,
     EvolutionStrategy,
+    summarize_prior_attempts,
 )
 from harness_rsi.models import ExecutionTrace, HarnessPatch, HarnessTree
+from medicalrsi.marketing.contracts import read_json, write_json
 from medicalrsi.marketing.tools import ToolRunner
 
 
@@ -65,6 +67,7 @@ class Harness2PPCStrategy(EvolutionStrategy):
                 probe_cases.append(extra)
         probe_cases = probe_cases[:6]
         inspected_refs = [f"{parent_id}:{c['case_id']}" for c in probe_cases]
+        prior_attempts = summarize_prior_attempts(archive)
 
         schema = HarnessPatch.model_json_schema()
         branches: list[tuple[str, HarnessTree, HarnessPatch, dict[str, Any]]] = []
@@ -77,7 +80,7 @@ class Harness2PPCStrategy(EvolutionStrategy):
                     {
                         "role": "system",
                         "content": (
-                            f"You are a Harness2 {focus} branch proposer. Return a HarnessPatch JSON targeting "
+                            f"You are a Harness2 {focus} branch proposer. Return a HarnessPatch JSON with a falsifiable manifesto targeting "
                             + ("sop_skill and solver_prompt." if focus == "general" else "guardrails and tool_guidance.")
                         ),
                     },
@@ -87,6 +90,7 @@ class Harness2PPCStrategy(EvolutionStrategy):
                             {
                                 "round": round_number,
                                 "branch_focus": focus,
+                                "prior_attempts": prior_attempts,
                                 "current_harness": parent_harness.canonical_dict(),
                                 "probe_case_ids": [c["case_id"] for c in probe_cases],
                                 "reviewed_feedback": ctx.reviewed_feedback[:4],
@@ -130,7 +134,7 @@ class Harness2PPCStrategy(EvolutionStrategy):
                     "role": "system",
                     "content": (
                         "You are a Harness2 Composer. Merge the strongest general & domain edits from probed "
-                        "branches based on behavioral contrasts and synthesize ExperienceEntry lessons for Library R."
+                        "branches based on behavioral contrasts, emit a falsifiable manifesto, and synthesize ExperienceEntry lessons for Library R."
                     ),
                 },
                 {
@@ -138,6 +142,7 @@ class Harness2PPCStrategy(EvolutionStrategy):
                     "content": json.dumps(
                         {
                             "round": round_number,
+                            "prior_attempts": prior_attempts,
                             "parent_harness": parent_harness.canonical_dict(),
                             "branches": [
                                 {
@@ -208,6 +213,15 @@ class Harness2PPCStrategy(EvolutionStrategy):
         lib_dir = Path(ctx.workspace_dir) / "experience_library" / "marketing_voc"
         entry_dir = lib_dir / "harnesses" / record.candidate_id
         harness.write_to_dir(entry_dir / "harness")
+        write_json(
+            entry_dir / "meta.json",
+            {
+                "version": record.version,
+                "candidate_id": record.candidate_id,
+                "pass_rate": record.metrics.pass_rate,
+                "experience_count": len(harness.experience_memory),
+            },
+        )
         exp_lines = [
             f"# Experience Record: {record.candidate_id} ({record.version})",
             "",
@@ -227,5 +241,15 @@ class Harness2PPCStrategy(EvolutionStrategy):
         entries_root = lib_dir / "harnesses"
         idx_lines = ["# Experience Library R Index", "", "| Version | Candidate | Pass Rate | Entries |", "|---|---|---:|---:|"]
         for d in sorted(p for p in entries_root.iterdir() if p.is_dir()):
-            idx_lines.append(f"| `{record.version}` | `{d.name}` | {record.metrics.pass_rate * 100:.1f}% | {len(harness.experience_memory)} |")
+            meta_path = d / "meta.json"
+            if meta_path.is_file():
+                meta = read_json(meta_path)
+                ver = meta.get("version", record.version)
+                pr = float(meta.get("pass_rate", record.metrics.pass_rate)) * 100.0
+                cnt = int(meta.get("experience_count", len(harness.experience_memory)))
+            else:
+                ver = record.version
+                pr = record.metrics.pass_rate * 100.0
+                cnt = len(harness.experience_memory)
+            idx_lines.append(f"| `{ver}` | `{d.name}` | {pr:.1f}% | {cnt} |")
         (lib_dir / "INDEX.md").write_text("\n".join(idx_lines) + "\n", encoding="utf-8")

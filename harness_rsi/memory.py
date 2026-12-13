@@ -3,18 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import re
 import uuid
 from typing import Any
 
 import fakeredis.aioredis
 import redis.asyncio as aioredis
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, PointStruct, VectorParams
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
 
 from harness_rsi.intent import deterministic_embed
 from harness_rsi.models import utc_now_iso
+
+
+def _text_tokens(text: str) -> set[str]:
+    low = text.lower()
+    tokens = set(re.findall(r"[a-z0-9_]+", low))
+    for chunk in re.findall(r"[\u4e00-\u9fff]+", low):
+        tokens.update(chunk[i : i + 2] for i in range(max(1, len(chunk) - 1)))
+    return tokens
 
 
 class ThreeTierMemory:
@@ -82,7 +99,7 @@ class ThreeTierMemory:
         await self.redis.ltrim(key, -20, -1)
         await self.redis.expire(key, self.working_ttl)
 
-    # ---------- Tier 2: Episodic Memory (Qdrant via threadpool) ----------
+    # ---------- Tier 2: Episodic Memory (Qdrant Native Filter + Multi-Signal Rerank) ----------
 
     def _upsert_episodic_sync(self, user_id: str, session_id: str, summary: str, intent: str) -> None:
         pid = int(uuid.uuid4().hex[:15], 16)
@@ -104,41 +121,65 @@ class ThreeTierMemory:
         )
 
     def _search_episodic_sync(self, user_id: str, query: str, limit: int = 3) -> list[dict[str, Any]]:
+        user_filter = Filter(must=[FieldCondition(key="user_id", match=MatchValue(value=user_id))])
         hits = self.qdrant.query_points(
             collection_name=self.EPISODIC_COL,
             query=deterministic_embed(query),
-            limit=max(1, limit * 2),
+            query_filter=user_filter,
+            limit=max(limit * 2, 6),
         ).points
-        out = []
+        q_tokens = _text_tokens(query)
+        scored: list[tuple[float, str, dict[str, Any]]] = []
         for pt in hits:
             payload = pt.payload or {}
-            if payload.get("user_id") == user_id:
-                out.append(
+            summary = str(payload.get("summary") or "")
+            s_tokens = _text_tokens(summary)
+            overlap = (len(q_tokens & s_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+            blended = 0.75 * float(pt.score) + 0.25 * overlap
+            created_at = str(payload.get("created_at_utc") or "")
+            scored.append(
+                (
+                    blended,
+                    created_at,
                     {
                         "session_id": payload.get("session_id"),
                         "intent": payload.get("intent"),
-                        "summary": payload.get("summary"),
-                        "score": round(float(pt.score), 4),
-                    }
+                        "summary": summary,
+                        "score": round(blended, 4),
+                    },
                 )
-            if len(out) >= limit:
-                break
-        return out
+            )
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [row for _, _, row in scored[:limit]]
 
-    # ---------- Tier 3: User Profile Memory (Qdrant via threadpool + Redis cache) ----------
+    # ---------- Tier 3: User Profile Memory (Qdrant Native Filter + Consolidation) ----------
 
     def _upsert_profile_sync(self, user_id: str, note: str, tags: list[str]) -> None:
-        pid = int(uuid.uuid4().hex[:15], 16)
+        primary_key = tags[0] if tags else "general"
+        pid = int(hashlib.sha256(f"{user_id}:{primary_key}".encode()).hexdigest()[:15], 16)
+        existing = self.qdrant.retrieve(collection_name=self.PROFILE_COL, ids=[pid])
+        if existing:
+            prev_payload = existing[0].payload or {}
+            merged_tags = list(dict.fromkeys([*prev_payload.get("tags", []), *tags]))
+            mention_count = int(prev_payload.get("mention_count", 1)) + 1
+            merged_note = f"关注领域: {', '.join(merged_tags)}"
+        else:
+            merged_tags = list(dict.fromkeys(tags))
+            mention_count = 1
+            merged_note = note
+
         self.qdrant.upsert(
             collection_name=self.PROFILE_COL,
             points=[
                 PointStruct(
                     id=pid,
-                    vector=deterministic_embed(f"{user_id} {note} {' '.join(tags)}"),
+                    vector=deterministic_embed(f"{user_id} {merged_note} {' '.join(merged_tags)}"),
                     payload={
                         "user_id": user_id,
-                        "note": note,
-                        "tags": tags,
+                        "primary_intent": primary_key,
+                        "note": merged_note,
+                        "tags": merged_tags,
+                        "mention_count": mention_count,
                         "updated_at_utc": utc_now_iso(),
                     },
                 )
@@ -146,24 +187,24 @@ class ThreeTierMemory:
         )
 
     def _search_profile_sync(self, user_id: str, query: str, limit: int = 3) -> list[dict[str, Any]]:
+        user_filter = Filter(must=[FieldCondition(key="user_id", match=MatchValue(value=user_id))])
         hits = self.qdrant.query_points(
             collection_name=self.PROFILE_COL,
             query=deterministic_embed(f"{user_id} {query}"),
-            limit=max(1, limit * 2),
+            query_filter=user_filter,
+            limit=max(1, limit),
         ).points
         out = []
         for pt in hits:
             payload = pt.payload or {}
-            if payload.get("user_id") == user_id:
-                out.append(
-                    {
-                        "note": payload.get("note"),
-                        "tags": payload.get("tags", []),
-                        "score": round(float(pt.score), 4),
-                    }
-                )
-            if len(out) >= limit:
-                break
+            out.append(
+                {
+                    "note": payload.get("note"),
+                    "tags": payload.get("tags", []),
+                    "mention_count": int(payload.get("mention_count", 1)),
+                    "score": round(float(pt.score), 4),
+                }
+            )
         return out
 
     async def load_context(

@@ -114,6 +114,10 @@ class TrafficRouter:
             shadow_version_id=routing["shadow_version_id"],
         )
 
+    def evaluate_circuit_breaker(self, canary_version_id: str) -> dict[str, Any] | None:
+        """Public wrapper evaluating trailing canary window and tripping circuit breaker if thresholds breach."""
+        return self._evaluate_circuit_breaker(canary_version_id)
+
     def _evaluate_circuit_breaker(self, canary_version_id: str) -> dict[str, Any] | None:
         routing = self.get_routing()
         if not routing["breaker_enabled"] or routing["canary_version_id"] != canary_version_id or routing["canary_weight"] <= 0:

@@ -16,6 +16,7 @@ from harness_rsi.gating import (
     compute_objective_metrics,
 )
 from harness_rsi.models import (
+    DecisionManifesto,
     ExecutionTrace,
     GateReport,
     HarnessPatch,
@@ -66,6 +67,24 @@ class CandidateRecord(BaseModel):
     rationale: str
     inspected_traces: list[str] = Field(default_factory=list)
     changed_components: list[str] = Field(default_factory=list)
+    manifesto: dict[str, Any] | None = None
+    manifesto_verification: dict[str, Any] | None = None
+
+
+def summarize_prior_attempts(archive: list[CandidateRecord], limit: int = 8) -> list[dict[str, Any]]:
+    """Summarize recent accepted/rejected mutations so proposers avoid repeating failed edits."""
+    return [
+        {
+            "candidate_id": rec.candidate_id,
+            "accepted": rec.accepted,
+            "changed_components": rec.changed_components,
+            "rationale": rec.rationale[:160],
+            "rejection_reason": rec.gate_report.rejection_reason if rec.gate_report else None,
+            "pass_rate": rec.metrics.pass_rate,
+            "avg_tokens": rec.metrics.avg_tokens,
+        }
+        for rec in archive[-limit:]
+    ]
 
 
 class EvolutionResult(BaseModel):
@@ -252,10 +271,50 @@ class EvolutionEngine:
         harnesses: dict[str, HarnessTree] = {seed_id: seed_harness}
         feedback_traces_map: dict[str, list[ExecutionTrace]] = {seed_id: seed_fb_traces}
         validation_traces_map: dict[str, list[ExecutionTrace]] = {seed_id: seed_val_traces}
+        evaluated_hashes: set[str] = {baseline_hash}
 
         current_id = seed_id
         current_version = "v0"
         promoted_cases_total: list[str] = []
+
+        def _compute_flip_attribution(
+            parent_traces: list[ExecutionTrace],
+            cand_traces: list[ExecutionTrace],
+            manifesto: DecisionManifesto | None,
+        ) -> dict[str, Any]:
+            p_map = {t.case_id: t for t in parent_traces}
+            c_map = {t.case_id: t for t in cand_traces}
+            flipped_to_pass: list[str] = []
+            flipped_to_fail: list[str] = []
+            resolved_codes: set[str] = set()
+            introduced_codes: set[str] = set()
+            for cid, ct in sorted(c_map.items()):
+                pt = p_map.get(cid)
+                p_ok = bool(pt and pt.grade and pt.grade.get("passed"))
+                c_ok = bool(ct.grade and ct.grade.get("passed"))
+                p_codes = set((pt.grade or {}).get("failure_codes", [])) if pt else set()
+                c_codes = set((ct.grade or {}).get("failure_codes", []))
+                if c_ok and not p_ok:
+                    flipped_to_pass.append(cid)
+                    resolved_codes.update(p_codes)
+                elif not c_ok and p_ok:
+                    flipped_to_fail.append(cid)
+                    introduced_codes.update(c_codes)
+            expected = set(manifesto.expected_fixes) if manifesto else set()
+            matched_expected = sorted(expected & resolved_codes)
+            prediction_matched = (
+                bool((flipped_to_pass or matched_expected) and not flipped_to_fail)
+                if manifesto
+                else None
+            )
+            return {
+                "flipped_to_pass": flipped_to_pass,
+                "flipped_to_fail": flipped_to_fail,
+                "resolved_failure_codes": sorted(resolved_codes),
+                "introduced_failure_codes": sorted(introduced_codes),
+                "matched_expected_fixes": matched_expected,
+                "prediction_matched": prediction_matched,
+            }
 
         for round_number in range(1, ctx.rounds + 1):
             if ctx.should_cancel and ctx.should_cancel():
@@ -284,6 +343,7 @@ class EvolutionEngine:
                 parent_harness = harnesses[parent_id]
                 cand_hash = cand_harness.content_hash()
                 changed_comps = cand_harness.changed_components(parent_harness)
+                manifesto_dict = patch.manifesto.model_dump(mode="json") if patch.manifesto else None
 
                 ctx.emit(
                     EvolutionEvent(
@@ -336,6 +396,7 @@ class EvolutionEngine:
                         rationale=patch.rationale,
                         inspected_traces=patch.inspected_traces,
                         changed_components=changed_comps,
+                        manifesto=manifesto_dict,
                     )
                     archive.append(rec)
                     ctx.emit(
@@ -349,6 +410,60 @@ class EvolutionEngine:
                         )
                     )
                     continue
+
+                if cand_hash in evaluated_hashes:
+                    dup_reason = "duplicate_candidate: identical harness hash already evaluated"
+                    dup_report = GateReport(
+                        candidate_id=cand_id,
+                        candidate_hash=cand_hash,
+                        parent_hash=parent_harness.content_hash(),
+                        accepted=False,
+                        steps=[step0],
+                        rejection_reason=dup_reason,
+                    )
+                    zero_m = compute_objective_metrics([])
+                    ctx.trace_fs.record_candidate(
+                        candidate_id=cand_id,
+                        parent_id=parent_id,
+                        harness=cand_harness,
+                        metrics=zero_m,
+                        traces=[],
+                        phase="feedback",
+                        accepted=False,
+                        strategy=self.strategy.name,
+                        round_number=round_number,
+                        gate_report=dup_report,
+                        parent_harness=parent_harness,
+                    )
+                    dup_rec = CandidateRecord(
+                        candidate_id=cand_id,
+                        parent_id=parent_id,
+                        version=f"cand-r{round_number}-{idx:02d}",
+                        round_number=round_number,
+                        harness_hash=cand_hash,
+                        metrics=zero_m,
+                        feedback_metrics=zero_m,
+                        gate_report=dup_report,
+                        accepted=False,
+                        rationale=patch.rationale,
+                        inspected_traces=patch.inspected_traces,
+                        changed_components=changed_comps,
+                        manifesto=manifesto_dict,
+                    )
+                    archive.append(dup_rec)
+                    ctx.emit(
+                        EvolutionEvent(
+                            event_type="candidate_rejected",
+                            round_number=round_number,
+                            candidate_id=cand_id,
+                            strategy=self.strategy.name,
+                            message=f"Rejected {cand_id}: {dup_reason}",
+                            payload={"gate_report": dup_report.model_dump(mode="json")},
+                        )
+                    )
+                    continue
+
+                evaluated_hashes.add(cand_hash)
 
                 cand_fb_traces = ctx.gate.run_cases(
                     feedback_cases, cand_harness, ctx.dataset, ctx.provider, ctx.runtime, seed=ctx.validation_seed
@@ -371,6 +486,11 @@ class EvolutionEngine:
                     feedback_traces_candidate=cand_fb_traces,
                 )
                 cand_val_m = compute_objective_metrics(cand_val_traces) if cand_val_traces else compute_objective_metrics([])
+                manifesto_verif = _compute_flip_attribution(
+                    validation_traces_map[parent_id] if cand_val_traces else feedback_traces_map[parent_id],
+                    cand_val_traces if cand_val_traces else cand_fb_traces,
+                    patch.manifesto,
+                )
 
                 ctx.trace_fs.record_candidate(
                     candidate_id=cand_id,
@@ -399,6 +519,8 @@ class EvolutionEngine:
                     rationale=patch.rationale,
                     inspected_traces=patch.inspected_traces,
                     changed_components=changed_comps,
+                    manifesto=manifesto_dict,
+                    manifesto_verification=manifesto_verif,
                 )
                 archive.append(rec)
                 harnesses[cand_id] = cand_harness
@@ -417,7 +539,11 @@ class EvolutionEngine:
                                 f"Accepted {cand_id}: val {cand_val_m.passed_cases}/{cand_val_m.total_cases}, "
                                 f"avg_tokens={cand_val_m.avg_tokens:.0f}, promoted={len(report.promoted_cases)} cases"
                             ),
-                            payload={"metrics": cand_val_m.model_dump(mode="json"), "gate_report": report.model_dump(mode="json")},
+                            payload={
+                                "metrics": cand_val_m.model_dump(mode="json"),
+                                "gate_report": report.model_dump(mode="json"),
+                                "manifesto_verification": manifesto_verif,
+                            },
                         )
                     )
                 else:

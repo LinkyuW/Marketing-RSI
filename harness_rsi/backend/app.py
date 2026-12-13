@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette.sse import EventSourceResponse
 
 from harness_rsi.backend.db import ControlPlaneDB
+from harness_rsi.backend.mcp import handle_mcp_request
 from harness_rsi.backend.metrics import MetricsRegistry
 from harness_rsi.backend.registry import HarnessRegistry
 from harness_rsi.backend.router import TrafficRouter
@@ -69,9 +70,11 @@ def default_provider_config() -> dict[str, Any]:
         "openai": {
             "base_url": os.environ.get("HARNESS_LLM_BASE_URL", "https://api.openai.com/v1"),
             "api_key": os.environ.get("HARNESS_LLM_API_KEY", ""),
-            "model": os.environ.get("HARNESS_LLM_MODEL", "gpt-4o-mini"),
+            "model": os.environ.get("HARNESS_LLM_MODEL", "gpt-4.1-mini"),
             "temperature": 0.0,
             "max_retries": 2,
+            "cost_per_1k_prompt_usd": 0.0004,
+            "cost_per_1k_completion_usd": 0.0016,
         },
         "limits": {
             "max_model_calls": 10,
@@ -124,6 +127,35 @@ class OpenAIChatCompletionRequest(BaseModel):
     model: str = "active"
     messages: list[dict[str, Any]] = Field(min_length=1)
     user: str | None = None
+
+
+class OpenAIResponseCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str = "active"
+    input: str | list[dict[str, Any]]
+    user: str | None = None
+    previous_response_id: str | None = None
+
+
+def _parse_responses_input(raw_input: str | list[dict[str, Any]]) -> tuple[str, list[dict[str, str]]]:
+    if isinstance(raw_input, str):
+        return raw_input, []
+    msgs: list[dict[str, str]] = []
+    for item in raw_input:
+        role = str(item.get("role", "user"))
+        content = item.get("content", "")
+        if isinstance(content, list):
+            parts = [str(block.get("text", "")) for block in content if isinstance(block, dict) and block.get("text")]
+            text = "\n".join(parts)
+        else:
+            text = str(content)
+        if text:
+            msgs.append({"role": role, "content": text})
+    user_msgs = [m["content"] for m in msgs if m["role"] == "user"]
+    last_msg = user_msgs[-1] if user_msgs else (msgs[-1]["content"] if msgs else "")
+    history = [m for m in msgs[:-1] if m["role"] in {"user", "assistant"}]
+    return last_msg, history
 
 
 class PromoteRequest(BaseModel):
@@ -358,6 +390,9 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             "status": "ready",
             "dataset_id": st.dataset.manifest["dataset_id"],
             "provider": st.provider.name,
+            "harness_components": 8,
+            "skills_count": len(st.skills.list_skills()),
+            "mcp_endpoint": "/mcp",
             "stable_version_id": routing["stable_version_id"],
             "canary_version_id": routing["canary_version_id"],
             "canary_weight": routing["canary_weight"],
@@ -631,6 +666,78 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             },
         )
 
+    @app.post("/v1/responses")
+    def openai_responses_gateway(
+        body: OpenAIResponseCreateRequest,
+        request: Request,
+        x_harness_version: str | None = Header(default=None, alias="X-Harness-Version"),
+    ) -> JSONResponse:
+        st = request.app.state
+        last_msg, history = _parse_responses_input(body.input)
+        if not last_msg.strip():
+            raise HTTPException(status_code=400, detail="input must contain non-empty text")
+        try:
+            res = _run_chat_turn(
+                st,
+                message=last_msg,
+                history=history,
+                sticky_key=body.user,
+                pinned_version_id=x_harness_version,
+                request_id=request.state.request_id,
+                endpoint="/v1/responses",
+                raw_payload=body.model_dump(mode="json"),
+            )
+        except ContractError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        usage = res.get("usage", {})
+        resp_body = {
+            "id": f"resp_{res['receipt_id'][:16]}",
+            "object": "response",
+            "created_at": int(time.time()),
+            "status": "completed",
+            "model": f"harness:{res['version_id']}",
+            "output_text": res["prose"],
+            "output": [
+                {
+                    "id": f"msg_{res['receipt_id'][:16]}",
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": res["prose"],
+                            "annotations": [],
+                        }
+                    ],
+                }
+            ],
+            "usage": {
+                "input_tokens": int(usage.get("prompt_tokens", 0)),
+                "output_tokens": int(usage.get("completion_tokens", 0)),
+                "total_tokens": int(usage.get("total_tokens", 0)),
+            },
+            "harness_metadata": {
+                "receipt_id": res["receipt_id"],
+                "version_id": res["version_id"],
+                "harness_hash": res["harness_hash"],
+                "route_bucket": res["route_bucket"],
+                "citations": res.get("citations", []),
+                "guardrail_interventions": res.get("guardrail_interventions", []),
+            },
+        }
+        return JSONResponse(
+            content=resp_body,
+            headers={
+                "X-Harness-Receipt-Id": res["receipt_id"],
+                "X-Harness-Version": res["version_id"],
+                "X-Harness-Route-Bucket": res["route_bucket"],
+            },
+        )
+
     # ---------- Receipts ----------
 
     @app.get("/api/v1/receipts")
@@ -658,6 +765,19 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             return request.app.state.registry.get_version(version_id)
         except ContractError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/v1/harnesses/{version_id}/files")
+    def get_harness_files(version_id: str, request: Request) -> dict[str, Any]:
+        try:
+            tree = request.app.state.registry.get_tree(version_id)
+        except ContractError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "version_id": version_id,
+            "harness_hash": tree.content_hash(),
+            "components": 8,
+            "files": tree.to_files(),
+        }
 
     @app.get("/api/v1/harnesses/{v1}/diff/{v2}")
     def diff_harnesses(v1: str, v2: str, request: Request) -> dict[str, Any]:
@@ -905,6 +1025,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
 
         receipt_id = uuid.uuid4().hex
         result["receipt_id"] = receipt_id
+        orch_status = str(result.get("status", "complete"))
+        p0_error = bool(result.get("p0_error", False))
         st.db.record_receipt(
             receipt_id=receipt_id,
             request_id=request.state.request_id,
@@ -914,8 +1036,8 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             route_bucket=decision.route_bucket,
             task_type=result["intent"]["intent"],
             case_id=None,
-            status="complete",
-            p0_error=False,
+            status=orch_status,
+            p0_error=p0_error,
             guardrail_interventions=len(result["guardrail_interventions"]),
             total_tokens=result["total_tokens"],
             latency_ms=result["elapsed_ms"],
@@ -929,9 +1051,19 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
             endpoint="/api/v1/orchestrate",
             version=decision.version_id,
             bucket=decision.route_bucket,
-            status="complete",
+            status=orch_status,
         )
+        if p0_error:
+            st.metrics.inc("harness_p0_errors_total", 1.0, version=decision.version_id, bucket=decision.route_bucket)
         st.metrics.inc("harness_tokens_total", float(result["total_tokens"]), version=decision.version_id, kind="total")
+        if int(result.get("cached_tokens", 0)) > 0:
+            st.metrics.inc("harness_cached_tokens_total", float(result["cached_tokens"]), version=decision.version_id)
+
+        if decision.route_bucket == "canary":
+            breaker_event = st.router.evaluate_circuit_breaker(decision.version_id)
+            if breaker_event is not None:
+                result["circuit_breaker_triggered"] = breaker_event
+
         return JSONResponse(
             content=result,
             headers={
@@ -974,9 +1106,38 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         items = request.app.state.skills.list_skills()
         return {"items": items, "count": len(items)}
 
+    @app.get("/api/v1/skills/{skill_id}")
+    def api_get_skill(skill_id: str, request: Request) -> dict[str, Any]:
+        skill = request.app.state.skills.get_skill(skill_id)
+        if skill is None:
+            raise HTTPException(status_code=404, detail=f"unknown skill: {skill_id}")
+        return skill
+
+    @app.get("/api/v1/skills/{skill_id}/references/{ref_name:path}")
+    def api_get_skill_reference(skill_id: str, ref_name: str, request: Request) -> dict[str, Any]:
+        try:
+            content = request.app.state.skills.read_reference(skill_id, ref_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"skill_id": skill_id, "reference": ref_name, "content": content}
+
     @app.get("/api/v1/memory/{session_id}")
     async def api_get_memory(session_id: str, request: Request, user_id: str = "default-operator", query: str = "") -> dict[str, Any]:
         return await request.app.state.memory.load_context(session_id=session_id, user_id=user_id, query=query or session_id)
+
+    @app.post("/mcp")
+    async def mcp_endpoint(request: Request) -> JSONResponse:
+        try:
+            payload = await request.json()
+        except ValueError:
+            return JSONResponse(
+                content={"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status_code=400,
+            )
+        result = await handle_mcp_request(request.app.state, payload)
+        return JSONResponse(content=result)
 
     return app
 
