@@ -117,3 +117,120 @@ class LLMJudgeEvaluator:
             suggestions=suggestions,
             judge_backend="deterministic_rubric",
         )
+
+    def evaluate_copywriting_pairwise(
+        self,
+        *,
+        query: str,
+        draft_a: dict[str, Any],
+        draft_b: dict[str, Any],
+        spec_summary: dict[str, Any] | None = None,
+        hit_examples: list[dict[str, Any]] | None = None,
+        provider: LLMProvider | None = None,
+    ) -> dict[str, Any]:
+        """Position-swapped pairwise Judge comparing two 3C Xiaohongshu drafts (A vs B and B vs A)."""
+        pair_schema: dict[str, Any] = {
+            "type": "object",
+            "properties": {
+                "winner": {"enum": ["first", "second", "tie"]},
+                "reason": {"type": "string"},
+                "score_first": {"type": "number", "minimum": 1.0, "maximum": 5.0},
+                "score_second": {"type": "number", "minimum": 1.0, "maximum": 5.0},
+            },
+            "required": ["winner", "reason", "score_first", "score_second"],
+            "additionalProperties": False,
+        }
+
+        if provider is not None and provider.name != "replay":
+            try:
+                sys_prompt = (
+                    "You are a strict Xiaohongshu 3C Hardware Pairwise Judge. Compare TWO drafts on: "
+                    "(1) Authentic pain-point hook vs robotic ad tone; "
+                    "(2) Spec fidelity and prerequisite conditions; "
+                    "(3) Zero ad-law hyperbole; "
+                    "(4) Engagement CTA."
+                )
+                r_ab = provider.complete(
+                    "chat",
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                {
+                                    "query": query,
+                                    "spec": spec_summary,
+                                    "hit_examples": (hit_examples or [])[:2],
+                                    "first": draft_a,
+                                    "second": draft_b,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        },
+                    ],
+                    pair_schema,
+                    {"timeout": 30, "seed": 29},
+                ).payload
+                r_ba = provider.complete(
+                    "chat",
+                    [
+                        {"role": "system", "content": sys_prompt},
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                {
+                                    "query": query,
+                                    "spec": spec_summary,
+                                    "hit_examples": (hit_examples or [])[:2],
+                                    "first": draft_b,
+                                    "second": draft_a,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        },
+                    ],
+                    pair_schema,
+                    {"timeout": 30, "seed": 31},
+                ).payload
+                a_wins = (1 if r_ab.get("winner") == "first" else 0) + (1 if r_ba.get("winner") == "second" else 0)
+                b_wins = (1 if r_ab.get("winner") == "second" else 0) + (1 if r_ba.get("winner") == "first" else 0)
+                winner = "A" if a_wins > b_wins else "B" if b_wins > a_wins else "tie"
+                score_a = round((float(r_ab.get("score_first", 3.0)) + float(r_ba.get("score_second", 3.0))) / 2.0, 2)
+                score_b = round((float(r_ab.get("score_second", 3.0)) + float(r_ba.get("score_first", 3.0))) / 2.0, 2)
+                return {
+                    "winner": winner,
+                    "position_consistent": a_wins in {0, 2} and b_wins in {0, 2},
+                    "score_a": score_a,
+                    "score_b": score_b,
+                    "reason": f"AB: {r_ab.get('reason', '')} | BA: {r_ba.get('reason', '')}",
+                    "judge_backend": provider.name,
+                }
+            except (ValueError, KeyError, TypeError, RuntimeError):
+                pass
+
+        def _score_draft(d: dict[str, Any]) -> float:
+            text = " ".join([*(d.get("titles") or []), str(d.get("body") or ""), *(d.get("tags") or [])])
+            s = 3.0
+            if len(d.get("titles") or []) >= 3:
+                s += 0.4
+            if len(d.get("tags") or []) >= 3:
+                s += 0.3
+            if len(d.get("grounded_spec_ids") or []) >= 1:
+                s += 0.5
+            if any(k in text for k in ("高铁", "出差", "打工人", "痛点", "断网", "实测")):
+                s += 0.5
+            if any(bad in text for bad in ("全网最强", "行业第一", "绝对", "100%不")):
+                s -= 2.0
+            return round(max(1.0, min(5.0, s)), 2)
+
+        sa = _score_draft(draft_a)
+        sb = _score_draft(draft_b)
+        winner = "A" if sa > sb + 0.05 else "B" if sb > sa + 0.05 else "tie"
+        return {
+            "winner": winner,
+            "position_consistent": True,
+            "score_a": sa,
+            "score_b": sb,
+            "reason": f"Deterministic 3C rubric comparison: score_a={sa}, score_b={sb}",
+            "judge_backend": "deterministic_3c_pairwise",
+        }

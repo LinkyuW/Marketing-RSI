@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -83,6 +84,9 @@ class HybridRAGEngine:
     def __init__(self, dataset: Dataset | None = None, *, qdrant_url: str | None = None) -> None:
         url = qdrant_url or os.environ.get("QDRANT_URL")
         self.client = QdrantClient(url=url) if url else QdrantClient(":memory:")
+        self._lock = threading.RLock()
+        self._base_raw_docs: list[dict[str, Any]] = []
+        self._product_raw_docs: dict[str, list[dict[str, Any]]] = {}
         self._docs: list[RAGDocument] = []
         self._bm25: BM25Okapi | None = None
         self._tokenized_corpus: list[list[str]] = []
@@ -111,6 +115,82 @@ class HybridRAGEngine:
                         "text": post["text"],
                     }
                 )
+        with self._lock:
+            self._base_raw_docs = raw_docs
+            self._rebuild_index_locked()
+
+    def upsert_product_context(
+        self,
+        *,
+        product_id: str,
+        snapshot: dict[str, Any] | None = None,
+        hit_notes: list[dict[str, Any]] | None = None,
+        voc_insight: dict[str, Any] | None = None,
+    ) -> int:
+        """Hot-replace Qdrant + BM25 documents for a product when its spec, Hit notes, or live VOC insights update."""
+        prod_docs: list[dict[str, Any]] = []
+        if snapshot:
+            rev = str(snapshot.get("revision") or "rev_1")
+            for spec in snapshot.get("verified_specs", []):
+                if spec.get("approval_status") != "approved":
+                    continue
+                cond = spec.get("must_include_condition") or "无附加条件"
+                prod_docs.append(
+                    {
+                        "doc_id": f"{product_id}:{spec['claim_id']}",
+                        "source": f"product_spec:{product_id}@{rev}",
+                        "title": f"{product_id} {spec['topic']} ({rev})",
+                        "text": f"{spec['value']}；生效条件：{cond}",
+                    }
+                )
+            for sp in snapshot.get("selling_points", []):
+                prod_docs.append(
+                    {
+                        "doc_id": f"{product_id}:{sp['point_id']}",
+                        "source": f"selling_point:{product_id}@{rev}",
+                        "title": f"{product_id} 爆点 {sp['angle']}",
+                        "text": sp["hook"],
+                    }
+                )
+        for note in hit_notes or []:
+            if note.get("label") != "hit":
+                continue
+            prod_docs.append(
+                {
+                    "doc_id": str(note["note_id"]),
+                    "source": f"xhs_hit:{product_id}",
+                    "title": f"爆款笔记参考：{note['title']}",
+                    "text": f"{note['title']} {note['content']} 诊断：{note.get('human_diagnosis', '')}",
+                }
+            )
+        if voc_insight:
+            for idx, pq in enumerate(voc_insight.get("top_pain_questions", [])[:4], start=1):
+                prod_docs.append(
+                    {
+                        "doc_id": f"{product_id}:VOC-PAIN-{idx}",
+                        "source": f"live_voc:{product_id}",
+                        "title": f"近期评论高频关切：{pq.get('topic', '痛点')}",
+                        "text": f"用户原声：{pq.get('sample_text', '')}（热度：{pq.get('mentions', 1)}）",
+                    }
+                )
+            for idx, bf in enumerate(voc_insight.get("backfire_claims", [])[:3], start=1):
+                prod_docs.append(
+                    {
+                        "doc_id": f"{product_id}:VOC-BACKFIRE-{idx}",
+                        "source": f"voc_backfire:{product_id}",
+                        "title": "评论区打脸避坑提示",
+                        "text": f"避坑规则：{bf.get('lesson_cue', '')} | 原声：{bf.get('text', '')}",
+                    }
+                )
+        with self._lock:
+            self._product_raw_docs[product_id] = prod_docs
+            self._rebuild_index_locked()
+            return len(prod_docs)
+
+    def _rebuild_index_locked(self) -> None:
+        raw_docs = list(self._base_raw_docs)
+        for pid in sorted(self._product_raw_docs):
+            raw_docs.extend(self._product_raw_docs[pid])
 
         seen_hashes: set[str] = set()
         docs: list[RAGDocument] = []
@@ -166,31 +246,34 @@ class HybridRAGEngine:
             angles.append(f"宣传文案 生效条款 一致性 质保月数 {query}")
         if any(k in low for k in ("电池", "版本", "v1", "v2", "趋势", "投诉", "续航")):
             angles.append(f"版本归因 电池续航 社媒反馈 规范去重 {query}")
+        if any(k in low for k in ("天禧", "小新", "thinkbook", "联想", "种草", "文案", "爆点", "算力", "tops")):
+            angles.append(f"天禧AI 3C卖点 爆款笔记 生效条件 {query}")
         if len(angles) == 1:
             angles.append(f"合规审查 舆情反馈 证据核查 {query}")
         return list(dict.fromkeys(angles))[: max(1, max_subqueries)]
 
     def _search_single_query(self, subq: str, top_k: int, dense_w: float, bm25_w: float, rrf_k: int) -> dict[str, float]:
         q_vec = deterministic_embed(subq)
-        dense_res = self.client.query_points(
-            collection_name=self.COLLECTION,
-            query=q_vec,
-            limit=top_k,
-        ).points
-        rrf_scores: dict[str, float] = {}
-        for rank, pt in enumerate(dense_res, start=1):
-            doc_id = str(pt.payload["doc_id"])
-            rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + dense_w * (1.0 / (rrf_k + rank))
+        with self._lock:
+            dense_res = self.client.query_points(
+                collection_name=self.COLLECTION,
+                query=q_vec,
+                limit=top_k,
+            ).points
+            rrf_scores: dict[str, float] = {}
+            for rank, pt in enumerate(dense_res, start=1):
+                doc_id = str(pt.payload["doc_id"])
+                rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + dense_w * (1.0 / (rrf_k + rank))
 
-        if self._bm25 is not None:
-            q_toks = _tokenize_zh_en(subq)
-            bm25_vals = self._bm25.get_scores(q_toks)
-            top_indices = sorted(range(len(bm25_vals)), key=lambda i: -bm25_vals[i])[:top_k]
-            for rank, doc_idx in enumerate(top_indices, start=1):
-                if bm25_vals[doc_idx] <= 0:
-                    continue
-                doc_id = self._docs[doc_idx].doc_id
-                rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + bm25_w * (1.0 / (rrf_k + rank))
+            if self._bm25 is not None:
+                q_toks = _tokenize_zh_en(subq)
+                bm25_vals = self._bm25.get_scores(q_toks)
+                top_indices = sorted(range(len(bm25_vals)), key=lambda i: -bm25_vals[i])[:top_k]
+                for rank, doc_idx in enumerate(top_indices, start=1):
+                    if bm25_vals[doc_idx] <= 0:
+                        continue
+                    doc_id = self._docs[doc_idx].doc_id
+                    rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + bm25_w * (1.0 / (rrf_k + rank))
         return rrf_scores
 
     def retrieve(self, query: str, harness: HarnessTree) -> dict[str, Any]:
@@ -214,7 +297,8 @@ class HybridRAGEngine:
             for doc_id, val in score_map.items():
                 merged_scores[doc_id] = merged_scores.get(doc_id, 0.0) + val
 
-        by_id = {d.doc_id: d for d in self._docs}
+        with self._lock:
+            by_id = {d.doc_id: d for d in self._docs}
         q_tokens = set(_tokenize_zh_en(query))
         seen_hashes: set[str] = set()
         reranked: list[RAGDocument] = []

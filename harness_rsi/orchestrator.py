@@ -8,9 +8,11 @@ import time
 import uuid
 from typing import Any
 
+from harness_rsi.copywriting import CopywritingEngine
 from harness_rsi.intent import IntentResult, IntentRouter
 from harness_rsi.memory import ThreeTierMemory
 from harness_rsi.models import HarnessTree
+from harness_rsi.products import ProductSpecSnapshot
 from harness_rsi.providers import LLMProvider
 from harness_rsi.rag import HybridRAGEngine
 from harness_rsi.runtime import HarnessAgentRuntime
@@ -32,6 +34,8 @@ class MultiAgentOrchestrator:
         memory: ThreeTierMemory,
         skills: DynamicSkillLoader,
         intent_router: IntentRouter | None = None,
+        db: Any = None,
+        copywriter: CopywritingEngine | None = None,
     ) -> None:
         self.dataset = dataset
         self.provider = provider
@@ -40,6 +44,8 @@ class MultiAgentOrchestrator:
         self.memory = memory
         self.skills = skills
         self.intent_router = intent_router or IntentRouter()
+        self.db = db
+        self.copywriter = copywriter or CopywritingEngine()
         self._index_lock = threading.Lock()
         build_index(self.dataset)
 
@@ -229,6 +235,93 @@ class MultiAgentOrchestrator:
             "cached_tokens": 0,
         }
 
+    def _resolve_product_context(
+        self,
+        *,
+        product_id: str | None,
+        query: str,
+    ) -> tuple[ProductSpecSnapshot | None, list[dict[str, Any]], dict[str, Any] | None]:
+        if self.db is None:
+            return None, [], None
+        target_pid = product_id
+        if not target_pid:
+            products = self.db.list_products()
+            low_q = query.lower()
+            for prod in products:
+                if prod["product_id"].lower() in low_q or any(
+                    tok in low_q for tok in ("天禧", "联想", "lenovo", "thinkbook", "小新") if tok in prod["name"].lower() or tok in prod["brand"].lower()
+                ):
+                    target_pid = prod["product_id"]
+                    break
+            if not target_pid and products and any(tok in low_q for tok in ("天禧", "联想", "lenovo", "thinkbook", "小新")):
+                target_pid = products[0]["product_id"]
+        if not target_pid:
+            return None, [], None
+        snap_row = self.db.get_latest_spec_snapshot(target_pid)
+        snapshot = ProductSpecSnapshot.model_validate(snap_row["snapshot"]) if snap_row else None
+        hit_notes = self.db.list_reference_notes(target_pid, label="hit", limit=5)
+        voc_insight = self.db.get_latest_voc_insight(target_pid)
+        return snapshot, hit_notes, voc_insight
+
+    def _run_copywriter_subagent(
+        self,
+        *,
+        harness: HarnessTree,
+        intent: str,
+        query: str,
+        memory_context: dict[str, Any] | None = None,
+        product_id: str | None = None,
+        persona: str = "真实职场打工人测评口吻",
+        prior_draft: str | None = None,
+    ) -> dict[str, Any]:
+        skill_text, skill_ids = self.skills.render_injection(
+            agent_role="copywriter", intent=intent, message=query
+        )
+        rag_res = self.rag.retrieve(query, harness)
+        snapshot, hit_notes, voc_insight = self._resolve_product_context(product_id=product_id, query=query)
+        mem_summary = self._build_dynamic_context(
+            skill_text=skill_text, memory_context=memory_context, rag_docs=rag_res["documents"]
+        ).get("memory_summary")
+        res = self.copywriter.generate(
+            query=query,
+            harness=harness,
+            provider=self.provider,
+            snapshot=snapshot,
+            hit_notes=hit_notes,
+            voc_insight=voc_insight,
+            skill_text=skill_text,
+            memory_summary=mem_summary,
+            rag_docs=rag_res["documents"],
+            persona=persona,
+            prior_draft=prior_draft,
+        )
+        citations: list[dict[str, Any]] = []
+        if snapshot:
+            for spec_id in res["draft"].get("grounded_spec_ids", []):
+                citations.append(
+                    {"id": f"{snapshot.product_id}:{spec_id}", "kind": f"spec@{snapshot.revision}", "source": "product_spec"}
+                )
+        for note in hit_notes[:2]:
+            citations.append({"id": note["note_id"], "kind": "xhs_hit", "source": "reference_note", "title": note["title"]})
+        for doc in rag_res["documents"][:3]:
+            citations.append({"id": doc["doc_id"], "kind": doc["source"], "source": "hybrid_rag", "title": doc["title"]})
+        return {
+            "subagent": "xhs_copywriter",
+            "status": res["status"],
+            "p0_error": res["p0_error"],
+            "summary": res["prose"],
+            "draft": res["draft"],
+            "compliance_report": res["compliance_report"],
+            "spec_revision": snapshot.revision if snapshot else None,
+            "product_id": snapshot.product_id if snapshot else product_id,
+            "rag_subqueries": rag_res["subqueries"],
+            "citations": citations,
+            "skills_injected": skill_ids,
+            "guardrail_interventions": res["guardrail_interventions"],
+            "tokens": res["total_tokens"],
+            "cached_tokens": res["cached_tokens"],
+        }
+
     async def handle_query(
         self,
         *,
@@ -238,6 +331,9 @@ class MultiAgentOrchestrator:
         user_id: str = "default-operator",
         version_id: str = "v0",
         route_bucket: str = "stable",
+        product_id: str | None = None,
+        persona: str = "真实职场打工人测评口吻",
+        prior_draft: str | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         intent_res = self.intent_router.classify(query, harness, provider=self.provider)
@@ -252,6 +348,19 @@ class MultiAgentOrchestrator:
         sub_results: list[dict[str, Any]] = []
         if intent_res.intent == "handoff_human":
             tasks.append(asyncio.to_thread(self._run_risk_escalator, intent_res=intent_res, query=query))
+        elif intent_res.intent in {"xhs_copywriting", "xhs_rewrite"} or (product_id and intent_res.intent == "general_qa"):
+            tasks.append(
+                asyncio.to_thread(
+                    self._run_copywriter_subagent,
+                    harness=harness,
+                    intent=intent_res.intent,
+                    query=query,
+                    memory_context=memory_ctx,
+                    product_id=product_id,
+                    persona=persona,
+                    prior_draft=prior_draft,
+                )
+            )
         elif intent_res.is_compound:
             # Primary + Auxiliary parallel execution
             tasks.append(
@@ -368,7 +477,8 @@ class MultiAgentOrchestrator:
             entities=intent_res.entities,
         )
 
-        return {
+        copy_detail = next((r for r in sub_results if r["subagent"] == "xhs_copywriter"), None)
+        out: dict[str, Any] = {
             "request_id": uuid.uuid4().hex,
             "session_id": session_id,
             "user_id": user_id,
@@ -390,3 +500,9 @@ class MultiAgentOrchestrator:
             "cached_tokens": cached_tokens,
             "elapsed_ms": int((time.monotonic() - started) * 1000),
         }
+        if copy_detail is not None:
+            out["copywriting_draft"] = copy_detail["draft"]
+            out["compliance_report"] = copy_detail["compliance_report"]
+            out["spec_revision"] = copy_detail.get("spec_revision")
+            out["product_id"] = copy_detail.get("product_id")
+        return out

@@ -128,6 +128,71 @@ class ControlPlaneDB:
                     failure_rate REAL NOT NULL,
                     created_at_utc TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS products (
+                    product_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    brand TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS product_spec_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    product_id TEXT NOT NULL REFERENCES products(product_id),
+                    revision TEXT NOT NULL,
+                    effective_from TEXT NOT NULL,
+                    source_format TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL,
+                    diff_json TEXT,
+                    created_at_utc TEXT NOT NULL,
+                    UNIQUE(product_id, revision)
+                );
+                CREATE INDEX IF NOT EXISTS idx_product_specs_latest ON product_spec_snapshots(product_id, id DESC);
+                CREATE TABLE IF NOT EXISTS xhs_reference_notes (
+                    note_id TEXT PRIMARY KEY,
+                    product_id TEXT NOT NULL REFERENCES products(product_id),
+                    label TEXT NOT NULL CHECK(label IN ('hit','flop')),
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    tags_json TEXT NOT NULL,
+                    likes INTEGER NOT NULL DEFAULT 0,
+                    collects INTEGER NOT NULL DEFAULT 0,
+                    comments INTEGER NOT NULL DEFAULT 0,
+                    human_diagnosis TEXT NOT NULL DEFAULT '',
+                    created_at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ref_notes_prod ON xhs_reference_notes(product_id, label, likes DESC);
+                CREATE TABLE IF NOT EXISTS product_watchlists (
+                    product_id TEXT PRIMARY KEY REFERENCES products(product_id),
+                    official_account_id TEXT NOT NULL DEFAULT '',
+                    watched_note_ids_json TEXT NOT NULL,
+                    search_keywords_json TEXT NOT NULL,
+                    cron_expr TEXT NOT NULL DEFAULT '0 2 * * *',
+                    connector_type TEXT NOT NULL DEFAULT 'demo_simulator',
+                    export_path TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_at_utc TEXT,
+                    updated_at_utc TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS xhs_voc_snapshots (
+                    item_id TEXT PRIMARY KEY,
+                    product_id TEXT NOT NULL REFERENCES products(product_id),
+                    channel TEXT NOT NULL CHECK(channel IN ('account_comment','search_note')),
+                    note_id TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    likes INTEGER NOT NULL DEFAULT 0,
+                    published_at_utc TEXT NOT NULL,
+                    source_url TEXT,
+                    content_hash TEXT NOT NULL,
+                    created_at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_voc_snapshots_prod ON xhs_voc_snapshots(product_id, likes DESC);
+                CREATE TABLE IF NOT EXISTS product_voc_insights (
+                    product_id TEXT PRIMARY KEY REFERENCES products(product_id),
+                    insight_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
@@ -808,3 +873,387 @@ class ControlPlaneDB:
                 }
                 for row in rows
             ]
+
+    # ---------- 3C Products, Spec Snapshots & Historical XHS Notes ----------
+
+    def upsert_product(
+        self,
+        *,
+        product_id: str,
+        name: str,
+        brand: str = "联想 Lenovo",
+        category: str = "3c_hardware",
+        description: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO products(product_id, name, brand, category, description, created_at_utc)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    name=excluded.name,
+                    brand=excluded.brand,
+                    category=excluded.category,
+                    description=excluded.description
+                """,
+                (product_id, name, brand, category, description, now),
+            )
+            self._conn.commit()
+            return self.get_product(product_id)  # type: ignore[return-value]
+
+    def get_product(self, product_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM products WHERE product_id=?", (product_id,)).fetchone()
+            if row is None:
+                return None
+            return {
+                "product_id": row["product_id"],
+                "name": row["name"],
+                "brand": row["brand"],
+                "category": row["category"],
+                "description": row["description"],
+                "created_at_utc": row["created_at_utc"],
+            }
+
+    def list_products(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM products ORDER BY created_at_utc DESC").fetchall()
+            out: list[dict[str, Any]] = []
+            for row in rows:
+                pid = row["product_id"]
+                latest = self.get_latest_spec_snapshot(pid)
+                notes_cnt = self._conn.execute(
+                    "SELECT COUNT(*) FROM xhs_reference_notes WHERE product_id=?", (pid,)
+                ).fetchone()[0]
+                out.append(
+                    {
+                        "product_id": pid,
+                        "name": row["name"],
+                        "brand": row["brand"],
+                        "category": row["category"],
+                        "description": row["description"],
+                        "created_at_utc": row["created_at_utc"],
+                        "latest_revision": latest["revision"] if latest else None,
+                        "reference_notes_count": int(notes_cnt),
+                    }
+                )
+            return out
+
+    def next_spec_revision(self, product_id: str) -> str:
+        with self._lock:
+            count = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM product_spec_snapshots WHERE product_id=?", (product_id,)
+                ).fetchone()[0]
+            )
+            return f"rev_{count + 1}"
+
+    def save_spec_snapshot(
+        self,
+        *,
+        product_id: str,
+        revision: str,
+        effective_from: str,
+        source_format: str,
+        content_hash: str,
+        snapshot: dict[str, Any],
+        diff: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO product_spec_snapshots(
+                    product_id, revision, effective_from, source_format,
+                    content_hash, snapshot_json, diff_json, created_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(product_id, revision) DO UPDATE SET
+                    effective_from=excluded.effective_from,
+                    source_format=excluded.source_format,
+                    content_hash=excluded.content_hash,
+                    snapshot_json=excluded.snapshot_json,
+                    diff_json=excluded.diff_json
+                """,
+                (
+                    product_id,
+                    revision,
+                    effective_from,
+                    source_format,
+                    content_hash,
+                    json.dumps(snapshot, ensure_ascii=False),
+                    json.dumps(diff, ensure_ascii=False) if diff is not None else None,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_latest_spec_snapshot(product_id)  # type: ignore[return-value]
+
+    def get_latest_spec_snapshot(self, product_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM product_spec_snapshots WHERE product_id=? ORDER BY id DESC LIMIT 1",
+                (product_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "product_id": row["product_id"],
+                "revision": row["revision"],
+                "effective_from": row["effective_from"],
+                "source_format": row["source_format"],
+                "content_hash": row["content_hash"],
+                "snapshot": json.loads(row["snapshot_json"]),
+                "diff": json.loads(row["diff_json"]) if row["diff_json"] else None,
+                "created_at_utc": row["created_at_utc"],
+            }
+
+    def list_spec_snapshots(self, product_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM product_spec_snapshots WHERE product_id=? ORDER BY id DESC LIMIT ?",
+                (product_id, min(max(limit, 1), 100)),
+            ).fetchall()
+            return [
+                {
+                    "product_id": row["product_id"],
+                    "revision": row["revision"],
+                    "effective_from": row["effective_from"],
+                    "source_format": row["source_format"],
+                    "content_hash": row["content_hash"],
+                    "snapshot": json.loads(row["snapshot_json"]),
+                    "diff": json.loads(row["diff_json"]) if row["diff_json"] else None,
+                    "created_at_utc": row["created_at_utc"],
+                }
+                for row in rows
+            ]
+
+    def import_reference_notes(self, notes: list[dict[str, Any]]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            for item in notes:
+                self._conn.execute(
+                    """
+                    INSERT INTO xhs_reference_notes(
+                        note_id, product_id, label, title, content, tags_json,
+                        likes, collects, comments, human_diagnosis, created_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(note_id) DO UPDATE SET
+                        product_id=excluded.product_id,
+                        label=excluded.label,
+                        title=excluded.title,
+                        content=excluded.content,
+                        tags_json=excluded.tags_json,
+                        likes=excluded.likes,
+                        collects=excluded.collects,
+                        comments=excluded.comments,
+                        human_diagnosis=excluded.human_diagnosis
+                    """,
+                    (
+                        item["note_id"],
+                        item["product_id"],
+                        item["label"],
+                        item["title"],
+                        item["content"],
+                        json.dumps(item.get("tags", []), ensure_ascii=False),
+                        int(item.get("likes", 0)),
+                        int(item.get("collects", 0)),
+                        int(item.get("comments", 0)),
+                        str(item.get("human_diagnosis") or ""),
+                        now,
+                    ),
+                )
+            self._conn.commit()
+        return len(notes)
+
+    def list_reference_notes(
+        self,
+        product_id: str,
+        *,
+        label: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            if label in {"hit", "flop"}:
+                rows = self._conn.execute(
+                    "SELECT * FROM xhs_reference_notes WHERE product_id=? AND label=? ORDER BY likes DESC LIMIT ?",
+                    (product_id, label, min(max(limit, 1), 200)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM xhs_reference_notes WHERE product_id=? ORDER BY likes DESC LIMIT ?",
+                    (product_id, min(max(limit, 1), 200)),
+                ).fetchall()
+            return [
+                {
+                    "note_id": row["note_id"],
+                    "product_id": row["product_id"],
+                    "label": row["label"],
+                    "title": row["title"],
+                    "content": row["content"],
+                    "tags": json.loads(row["tags_json"]),
+                    "likes": row["likes"],
+                    "collects": row["collects"],
+                    "comments": row["comments"],
+                    "human_diagnosis": row["human_diagnosis"],
+                    "created_at_utc": row["created_at_utc"],
+                }
+                for row in rows
+            ]
+
+    # ---------- Product Watchlist & Crawled XHS VOC Snapshots ----------
+
+    def upsert_watchlist(
+        self,
+        *,
+        product_id: str,
+        official_account_id: str = "lenovo_official_xhs",
+        watched_note_ids: list[str] | None = None,
+        search_keywords: list[str] | None = None,
+        cron_expr: str = "0 2 * * *",
+        connector_type: str = "demo_simulator",
+        export_path: str | None = None,
+        enabled: bool = True,
+        last_run_at_utc: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            existing = self.get_watchlist(product_id)
+            run_ts = last_run_at_utc if last_run_at_utc is not None else (existing["last_run_at_utc"] if existing else None)
+            self._conn.execute(
+                """
+                INSERT INTO product_watchlists(
+                    product_id, official_account_id, watched_note_ids_json, search_keywords_json,
+                    cron_expr, connector_type, export_path, enabled, last_run_at_utc, updated_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    official_account_id=excluded.official_account_id,
+                    watched_note_ids_json=excluded.watched_note_ids_json,
+                    search_keywords_json=excluded.search_keywords_json,
+                    cron_expr=excluded.cron_expr,
+                    connector_type=excluded.connector_type,
+                    export_path=excluded.export_path,
+                    enabled=excluded.enabled,
+                    last_run_at_utc=excluded.last_run_at_utc,
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (
+                    product_id,
+                    official_account_id,
+                    json.dumps(watched_note_ids or [], ensure_ascii=False),
+                    json.dumps(search_keywords or [], ensure_ascii=False),
+                    cron_expr,
+                    connector_type,
+                    export_path,
+                    1 if enabled else 0,
+                    run_ts,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_watchlist(product_id)  # type: ignore[return-value]
+
+    def get_watchlist(self, product_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM product_watchlists WHERE product_id=?", (product_id,)).fetchone()
+            if row is None:
+                return None
+            return {
+                "product_id": row["product_id"],
+                "official_account_id": row["official_account_id"],
+                "watched_note_ids": json.loads(row["watched_note_ids_json"]),
+                "search_keywords": json.loads(row["search_keywords_json"]),
+                "cron_expr": row["cron_expr"],
+                "connector_type": row["connector_type"],
+                "export_path": row["export_path"],
+                "enabled": bool(row["enabled"]),
+                "last_run_at_utc": row["last_run_at_utc"],
+                "updated_at_utc": row["updated_at_utc"],
+            }
+
+    def list_watchlists(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT product_id FROM product_watchlists WHERE enabled=1").fetchall()
+            return [w for r in rows if (w := self.get_watchlist(r["product_id"])) is not None]
+
+    def list_voc_hashes(self, product_id: str) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT content_hash FROM xhs_voc_snapshots WHERE product_id=?", (product_id,)
+            ).fetchall()
+            return {str(r["content_hash"]) for r in rows}
+
+    def save_voc_items(self, items: list[dict[str, Any]]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            for item in items:
+                self._conn.execute(
+                    """
+                    INSERT INTO xhs_voc_snapshots(
+                        item_id, product_id, channel, note_id, text, likes,
+                        published_at_utc, source_url, content_hash, created_at_utc
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(item_id) DO UPDATE SET
+                        likes=excluded.likes,
+                        text=excluded.text,
+                        source_url=excluded.source_url
+                    """,
+                    (
+                        item["item_id"],
+                        item["product_id"],
+                        item["channel"],
+                        item["note_id"],
+                        item["text"],
+                        int(item.get("likes", 0)),
+                        item["published_at_utc"],
+                        item.get("source_url"),
+                        item["content_hash"],
+                        now,
+                    ),
+                )
+            self._conn.commit()
+        return len(items)
+
+    def list_voc_items(self, product_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM xhs_voc_snapshots WHERE product_id=? ORDER BY likes DESC LIMIT ?",
+                (product_id, min(max(limit, 1), 200)),
+            ).fetchall()
+            return [
+                {
+                    "item_id": r["item_id"],
+                    "product_id": r["product_id"],
+                    "channel": r["channel"],
+                    "note_id": r["note_id"],
+                    "text": r["text"],
+                    "likes": r["likes"],
+                    "published_at_utc": r["published_at_utc"],
+                    "source_url": r["source_url"],
+                    "content_hash": r["content_hash"],
+                }
+                for r in rows
+            ]
+
+    def save_voc_insight(self, product_id: str, insight: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO product_voc_insights(product_id, insight_json, updated_at_utc)
+                VALUES (?, ?, ?)
+                ON CONFLICT(product_id) DO UPDATE SET
+                    insight_json=excluded.insight_json,
+                    updated_at_utc=excluded.updated_at_utc
+                """,
+                (product_id, json.dumps(insight, ensure_ascii=False), now),
+            )
+            self._conn.commit()
+            return insight
+
+    def get_latest_voc_insight(self, product_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT insight_json FROM product_voc_insights WHERE product_id=?", (product_id,)
+            ).fetchone()
+            return json.loads(row["insight_json"]) if row else None

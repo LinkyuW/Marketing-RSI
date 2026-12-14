@@ -10,12 +10,14 @@ from harness_rsi.evolution.base import (
     EvolutionResult,
     EvolutionStrategy,
 )
+from harness_rsi.evolution.copywriting_evo import CopywritingEvoStrategy
 from harness_rsi.evolution.gepa import GEPAParetoStrategy, compute_pareto_frontier
 from harness_rsi.evolution.harness2 import Harness2PPCStrategy
 from harness_rsi.evolution.meta_harness import MetaHarnessStrategy
 
 __all__ = [
     "CandidateRecord",
+    "CopywritingEvoStrategy",
     "EvolutionContext",
     "EvolutionEngine",
     "EvolutionEvent",
@@ -37,4 +39,6 @@ def build_strategy(name: str) -> EvolutionStrategy:
         return GEPAParetoStrategy()
     if name == "harness2_ppc":
         return Harness2PPCStrategy()
+    if name == "copywriting_evo":
+        return CopywritingEvoStrategy()
     raise ValueError(f"unknown evolution strategy: {name}")

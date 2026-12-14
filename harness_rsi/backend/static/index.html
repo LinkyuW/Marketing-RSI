@@ -28,13 +28,14 @@
     <section id="tab-agent" class="panel active">
       <div class="grid-2">
         <div class="card">
-          <h2>内容合规审校 & VOC 归因（Multi-Agent Orchestrator）</h2>
+          <h2>3C 小红书文案创作 · 合规审校 & VOC 归因（Multi-Agent）</h2>
           <div class="row">
-            <input id="chat-input" type="text" placeholder="输入复合问题，例如：小红书文案写绝对第一合规吗？最近哪个版本电池投诉最多？" />
+            <input id="chat-input" type="text" placeholder="输入创作或审计需求，例如：帮我写一篇联想天禧AI高铁差旅小红书种草文案" />
             <button id="chat-send" class="btn primary">发送</button>
             <button id="judge-btn" class="btn" disabled>4维 Judge 评测</button>
           </div>
           <div class="row quick-actions">
+            <button class="btn chip" data-q="帮我写一篇联想天禧AI高铁差旅小红书种草文案">写天禧AI种草文案</button>
             <button class="btn chip" data-q="小红书文案写绝对第一合规吗？最近哪个版本电池投诉最多？">复合并行 (合规+归因)</button>
             <button class="btn chip" data-q="使用问题占比有变化吗？">趋势诊断 (trend)</button>
             <button class="btn chip" data-q="宣传文案和质保条款一致吗？">条款审校 (compliance)</button>
@@ -65,6 +66,15 @@
             <button id="refresh-receipts" class="btn small">刷新</button>
           </div>
           <div id="receipts-list" class="list-box">暂无回执</div>
+          <div class="card-head" style="margin-top: 14px;">
+            <h3>绑定 3C 产品 · 飞书快照 · 评论区 VOC 监控</h3>
+            <div class="row">
+              <button id="run-watchlist" class="btn small">采集评论/搜索痛点</button>
+              <button id="refresh-products" class="btn small">刷新</button>
+            </div>
+          </div>
+          <div id="products-box" class="list-box">加载中...</div>
+          <div id="voc-insights-box" class="list-box" style="margin-top: 8px;">点击「采集评论/搜索痛点」挖掘近期槽点与打脸反馈...</div>
         </div>
       </div>
     </section>
@@ -105,6 +115,7 @@
           <div class="form-grid">
             <label>演化策略
               <select id="evo-strategy">
+                <option value="copywriting_evo">copywriting_evo (3C 小红书文案 + 评论区自进化)</option>
                 <option value="meta_harness">meta_harness (TraceFilesystem 诊断)</option>
                 <option value="gepa_pareto">gepa_pareto (Pareto 多目标压缩)</option>
                 <option value="harness2_ppc">harness2_ppc (PPC + Experience R)</option>

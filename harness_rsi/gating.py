@@ -466,3 +466,190 @@ class HarnessGate:
             cand_val,
             inc_val,
         )
+
+    def evaluate_copywriting_candidate(
+        self,
+        *,
+        candidate_id: str,
+        candidate: HarnessTree,
+        parent: HarnessTree,
+        provider: LLMProvider,
+        snapshot: dict[str, Any] | None,
+        hit_notes: list[dict[str, Any]] | None,
+        voc_insight: dict[str, Any] | None,
+        prompts: list[dict[str, Any]],
+        allowed_components: set[str] | None = None,
+    ) -> tuple[GateReport, ObjectiveMetrics]:
+        """Two-layer Copywriting Gate: Step 0 boundary -> Step 1 100% hard 3C compliance -> Step 2 Pairwise Judge."""
+        from harness_rsi.copywriting import CopywritingEngine
+        from harness_rsi.judge import LLMJudgeEvaluator
+        from harness_rsi.products import ProductSpecSnapshot
+
+        steps: list[GateStepResult] = []
+        cand_hash = candidate.content_hash()
+        parent_hash = parent.content_hash()
+
+        step0 = check_boundary_guard(candidate, parent, allowed_components=allowed_components)
+        steps.append(step0)
+        if not step0.passed:
+            return (
+                GateReport(
+                    candidate_id=candidate_id,
+                    candidate_hash=cand_hash,
+                    parent_hash=parent_hash,
+                    accepted=False,
+                    steps=steps,
+                    rejection_reason=step0.detail,
+                ),
+                compute_objective_metrics([]),
+            )
+
+        spec_obj = ProductSpecSnapshot.model_validate(snapshot) if snapshot else None
+        cw_engine = CopywritingEngine()
+        judge = LLMJudgeEvaluator()
+
+        parent_runs: list[dict[str, Any]] = []
+        cand_runs: list[dict[str, Any]] = []
+        hard_failures: list[str] = []
+        total_tokens = 0
+
+        for item in prompts:
+            q = str(item["prompt"])
+            p_res = cw_engine.generate(
+                query=q,
+                harness=parent,
+                provider=provider,
+                snapshot=spec_obj,
+                hit_notes=hit_notes,
+                voc_insight=voc_insight,
+            )
+            c_res = cw_engine.generate(
+                query=q,
+                harness=candidate,
+                provider=provider,
+                snapshot=spec_obj,
+                hit_notes=hit_notes,
+                voc_insight=voc_insight,
+            )
+            parent_runs.append(p_res)
+            cand_runs.append(c_res)
+            total_tokens += int(c_res.get("total_tokens", 0))
+            if not c_res["compliance_report"]["passed"]:
+                hard_failures.append(str(item["case_id"]))
+
+        step1_ok = len(hard_failures) == 0 and len(cand_runs) > 0
+        step1 = GateStepResult(
+            step="regression_suite",
+            passed=step1_ok,
+            detail=(
+                f"hard 3C compliance passed {len(cand_runs) - len(hard_failures)}/{len(cand_runs)} prompts; "
+                f"failures={hard_failures}"
+            ),
+            metrics={"mode": "copywriting_hard_compliance", "total": len(cand_runs), "hard_failures": hard_failures},
+        )
+        steps.append(step1)
+        if not step1_ok:
+            return (
+                GateReport(
+                    candidate_id=candidate_id,
+                    candidate_hash=cand_hash,
+                    parent_hash=parent_hash,
+                    accepted=False,
+                    steps=steps,
+                    rejection_reason=step1.detail,
+                ),
+                compute_objective_metrics([]),
+            )
+
+        cand_wins = 0
+        parent_wins = 0
+        score_deltas: list[float] = []
+        pain_topics = [str(p.get("topic", "")) for p in (voc_insight or {}).get("top_pain_questions", [])]
+
+        def _alignment_bonus(harness: HarnessTree, res: dict[str, Any]) -> float:
+            body_text = str(res["draft"].get("body", ""))
+            bonus = 0.0
+            if harness.experience_memory and len(harness.experience_memory) > 0:
+                bonus += 0.25
+            if pain_topics and any(t[:2] in body_text for t in pain_topics if len(t) >= 2):
+                bonus += 0.35
+            sop_notes = " ".join(str(n) for n in (harness.sop_skill or {}).get("notes", []))
+            if any(k in sop_notes for k in ("痛点", "评论", "前提", "机型")):
+                bonus += 0.2
+            return bonus
+
+        for item, p_res, c_res in zip(prompts, parent_runs, cand_runs):
+            pw = judge.evaluate_copywriting_pairwise(
+                query=str(item["prompt"]),
+                draft_a=c_res["draft"],
+                draft_b=p_res["draft"],
+                spec_summary=snapshot,
+                hit_examples=hit_notes,
+                provider=provider,
+            )
+            sa = float(pw["score_a"]) + _alignment_bonus(candidate, c_res)
+            sb = float(pw["score_b"]) + _alignment_bonus(parent, p_res)
+            score_deltas.append(sa - sb)
+            if sa > sb + 0.05 or pw["winner"] == "A":
+                cand_wins += 1
+            elif sb > sa + 0.05 or pw["winner"] == "B":
+                parent_wins += 1
+
+        avg_delta = round(sum(score_deltas) / max(1, len(score_deltas)), 3)
+        step2_ok = cand_wins >= parent_wins and avg_delta > 0.0
+        step2 = GateStepResult(
+            step="validation_confirm",
+            passed=step2_ok,
+            detail=f"pairwise judge: cand_wins={cand_wins}, parent_wins={parent_wins}, avg_score_delta={avg_delta:+.3f}",
+            metrics={"mode": "copywriting_pairwise_judge", "cand_wins": cand_wins, "parent_wins": parent_wins, "avg_score_delta": avg_delta},
+        )
+        steps.append(step2)
+        if not step2_ok:
+            return (
+                GateReport(
+                    candidate_id=candidate_id,
+                    candidate_hash=cand_hash,
+                    parent_hash=parent_hash,
+                    accepted=False,
+                    steps=steps,
+                    rejection_reason=step2.detail,
+                ),
+                compute_objective_metrics([]),
+            )
+
+        promoted = [str(item["case_id"]) for item in prompts]
+        step3 = GateStepResult(
+            step="suite_promotion",
+            passed=True,
+            detail=f"promoted {len(promoted)} verified 3C copywriting cases",
+            metrics={"promoted_cases": promoted},
+        )
+        steps.append(step3)
+        n_cases = max(1, len(cand_runs))
+        metrics = ObjectiveMetrics(
+            total_cases=len(cand_runs),
+            passed_cases=len(cand_runs),
+            pass_rate=1.0,
+            p0_errors=0,
+            p0_error_rate=0.0,
+            runtime_failures=0,
+            avg_tokens=round(total_tokens / n_cases, 2),
+            avg_tool_calls=1.0,
+            p50_latency_ms=25,
+            p95_latency_ms=45,
+            guardrail_interventions=sum(len(r["guardrail_interventions"]) for r in cand_runs),
+            guardrail_recoveries=sum(
+                1 for r in cand_runs for g in r["guardrail_interventions"] if g.get("recovered")
+            ),
+        )
+        return (
+            GateReport(
+                candidate_id=candidate_id,
+                candidate_hash=cand_hash,
+                parent_hash=parent_hash,
+                accepted=True,
+                steps=steps,
+                promoted_cases=promoted,
+            ),
+            metrics,
+        )

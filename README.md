@@ -1,263 +1,252 @@
-<h1 align="center">Marketing-RSI v2 · 内容合规审校与 VOC 客诉归因协同 Agent</h1>
+<h1 align="center">Marketing-RSI</h1>
 
 <p align="center">
   <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/License-MIT-586D8A"></a>
   <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-586D8A">
-  <img alt="Architecture" src="https://img.shields.io/badge/Architecture-8--Component%20Harness%20RSI-22c55e">
+  <img alt="Harness" src="https://img.shields.io/badge/Architecture-8--Component%20Harness%20RSI-22c55e">
   <img alt="Protocols" src="https://img.shields.io/badge/Protocols-OpenAI%20Responses%20%2B%20MCP%20%2B%20AAIF%20SKILL.md-0284c7">
 </p>
 
 <p align="center">
-  <strong>不改模型权重，只进化模型外面的“工作系统”：Multi-Agent 协同审校 · Qdrant+BM25 混合 RAG · Redis+Qdrant 三级记忆 · 4 步自动门禁 · 金丝雀灰度与秒级熔断</strong>
+  <strong>面向营销内容创作、广告合规审校与社媒 VOC 归因的多智能体 Harness 工程框架</strong><br/>
+  将提示词、工具约束、作业流程、确定性护栏、上下文压缩策略、经验库、路由策略与检索参数解耦为可版本化演进的 8-组件 <code>HarnessTree</code>，结合实时产品快照、评论区舆情挖掘与安全门禁实现闭环自进化。
 </p>
 
 ---
 
-## 一句话说清楚：这个项目是干嘛的？
+## 目录
 
-假如你是品牌方的营销/运营/风控负责人，每天最头疼两件事：
-1. **发出去的宣传文案别踩雷**：比如小红书种草笔记写了“全网第一、绝对有效”，或者宣传“12 个月只换不修”但商品详情页生效条款只写了“6 个月质保”——一旦被用户截图举报，就是市监局行政处罚。
-2. **客诉和社媒舆情别算错账**：比如“最近电池发热吐槽是不是变多了？”“到底是 `v1` 还是 `v2` 固件出的问题？”——普通大模型经常**估算分母算错百分比**、把**未知版本硬塞进 `v1`**，或者明明采集缺数据还瞎编结论。
-
-**Marketing-RSI v2** 就是帮你解决这两件事的**企业级多智能体平台**，并且它自带**自我进化闭环（Harness RSI）**：线上遇到报错或人工纠错后，后台会自动分析执行轨迹、改写自己的工作手册和拦截规则，通过 4 道安全门禁测试并做灰度放量，越用越稳。
-
----
-
-## 大白话讲懂 Harness：为什么不微调模型（LoRA），而是进化 Harness？
-
-可以把大模型（比如 GPT-4.1 mini、DeepSeek、本地 Gemma 4）想象成一位**聪明但偶尔粗心的新员工**：
-- **以前的路线（LoRA 微调，已移除）**：相当于每次员工算错数，都要花十几 GB 显存把员工大脑“重新做手术微调一遍”。算力贵、改了什么说不清、出了幻觉还是拦不住。
-- **现在的路线（Harness RSI）**：**模型权重冻结不动**，我们把真正决定靠谱程度的东西，拆成员工手边的 **8 个明文配置文件（8-组件 `HarnessTree`）** + 一套**硬核运行时中间件**。每次出错，系统直接升级这 8 个文件（就像升级工作 SOP 和自动复核脚本），每一版都有 SHA-256 哈希指纹和 `git diff` 级别的可审计记录。
-
-### 8 个可进化组件（`HarnessTree`）分别管什么？
-
-| 组件编号 | 配置文件路径 | 人话解释：它管什么？ |
-|---|---|---|
-| 1 | `prompts/solver_system.md` | **核心岗位说明书**：告诉 Agent 角色定位、输出 JSON 格式和基本红线（对 KV-Cache 静态前缀友好） |
-| 2 | `tool_guidance/tools.yaml` | **工具使用说明**：教模型什么时候该调 `count_posts`、`find_evidence`、`read_claims`，参数怎么传 |
-| 3 | `skills/sop.json` | **标准作业流程（SOP）**：结构化核查清单（例如必须做规范去重 `require_denom`、分离未知版本 `separate_unknown`） |
-| 4 | `guardrails/verifiers.yaml` | **硬拦截护栏开关**：模型交卷前由代码强校验分母、未知版本桶、证据引用，错了直接打回重写，不放行给用户 |
-| 5 | `context/policy.yaml` | **上下文压缩策略**：限制单次工具返回字数，超过轮次自动折叠历史工具输出，防 Context 爆炸和降智 |
-| 6 | `memory/experience_library.jsonl` | **错题本 / 经验库 `R`**：存下从历史踩坑中总结出的“什么信号 → 该注意什么”经验条目 |
-| 7 | `routing/intent_policy.yaml` | **意图路由权重**：调控三路意图打分（LLM / 向量 / 规则）权重与高危投诉人工升级关键词 |
-| 8 | `rag/policy.yaml` | **混合检索策略**：控制多角度拆分子查询数量、Qdrant 向量权重 vs BM25 关键词权重、RRF 融合参数 |
+- [核心能力](#核心能力)
+- [系统架构](#系统架构)
+- [8-组件 HarnessTree 结构](#8-组件-harnesstree-结构)
+- [关键工作流](#关键工作流)
+- [目录结构](#目录结构)
+- [核心接口速览](#核心接口速览)
+- [快速开始](#快速开始)
+- [代码检查与测试](#代码检查与测试)
 
 ---
 
-## 整个项目的前后端与 Harness 全景架构
+## 核心能力
 
-项目采用**前后端一体单进程启动（FastAPI + 原生静态 Console，无 Node 打包负担）**，外接 **Redis（工作记忆）** 和 **Qdrant（情景/画像/知识库向量检索）**；离线或测试环境自带 `fakeredis`、`Qdrant(":memory:")` 和确定性 `ReplayProvider`，**零 GPU、零外部依赖即可跑通全链路**。
+### 1. 3C 硬件小红书文案生成与实时规格防漂移
+- **飞书/长文规格快照（`ProductSpecSnapshot`）**：将非结构化产品功能与卖点文档解析为带版本号（`revision`）与审批状态的规格快照，明确区分 `approved`（可引用参数及必备生效条件）、`pending_do_not_publish`（未发布功能，禁止提前承诺）与 `deprecated_claims`（已下线/禁用口径）。
+- **变更差异与漂移测试挖掘（`SpecDiff`）**：产品文档迭代后自动对比新旧版本差异，生成 `spec_drift` 回归测试用例并热更新 Qdrant + BM25 索引，避免旧话术残留或参数前提条件丢失。
+- **创作与确定性护栏闭环（`CopywritingEngine`）**：结合 AAIF 创作规范、历史爆款（`Hit`）结构与账号人设生成标题/封面文案/正文/标签，输出前由确定性规则校验证据绑定、广告法禁用词、过期口径、适配机型/实测前提与篇幅结构，未通过时自动附带违规明细触发重写并记录 `GuardrailIntervention`。
+- **历史笔记冷启动导入**：支持通过 CSV / JSON 导入历史 `Hit`（爆款）与 `Flop`（低互动）笔记及人工归因诊断，`Hit` 样本进入混合 RAG 风格参考库，`Hit vs Flop` 配对用于偏好评测锚点。
+
+### 2. 绑定产品的评论区 & 搜索 VOC 挖掘
+- **产品监控配置（`ProductWatchlist`）**：为指定 `product_id` 绑定官方号、监测笔记列表、搜索关键词、Cron 周期与连接器类型（内置离线仿真连接器与本地 Playwright / MediaCrawler 导出文件适配器）。
+- **脱敏清洗与降噪**：接入快照时自动剥离 `xsec_token` 等会话跟踪参数，按内容 SHA-256 去重并过滤纯表情/无意义刷屏文本。
+- **舆情洞察与负反馈回流（`CommentVOCMiner`）**：将净评论与搜索笔记聚类为 `LiveVOCInsight`——高频痛点追问（`top_pain_questions`）热注入检索与创作上下文，质疑虚假或缺少前提条件的“打脸评论”（`backfire_claims`）自动沉淀为 `voc_backfire` 回归用例并推动 Harness 自进化。
+
+### 3. 内容合规审校与社媒 VOC 归因
+- **三路意图识别（`IntentRouter`）**：融合结构化 LLM 分类、字符 n-gram 哈希向量相似度与规则关键词匹配，支持复合意图并行调度（例如同一请求内并行完成合规审校 + VOC 版本归因）及 P0 高危事件转人工升级。
+- **确定性分析与只读工具**：针对社媒趋势（`trend`）、版本归因（`version`）和条款一致性（`claim`）提供只读 SQLite 工具（`count_posts` / `find_evidence` / `read_claims`），在 `final` 提交前强制校验证据 ID 真实性、分母规范去重与 `unknown` 版本桶分离。
+- **混合检索与三级记忆**：
+  - `HybridRAGEngine`：多查询拆解 → Qdrant 稠密向量 + BM25 稀疏检索并行召回 → RRF 融合 → SHA-256 去重 → 词元重排。
+  - `ThreeTierMemory`：异步 Redis 短期会话记忆 + Qdrant 按 `user_id` 原生 `Filter` 隔离的情景记忆与去重合并用户画像。
+
+### 4. Harness 闭环自进化与多维安全门禁
+- **4 种可插拔进化策略**：
+  - `copywriting_evo`：面向 3C 文案创作，基于评论区打脸负反馈、历史 `Hit/Flop` 诊断与人工改稿反馈演化 SOP、护栏、RAG 召回及经验库 `R`，由 **硬合规红线（100% 通过）+ 位置交换双盲 Pairwise Judge** 把关。
+  - `meta_harness`：通过文件系统式 `TraceFilesystem`（`list` / `grep` / `read` / `compare` + 分层摘要 `analysis_overview.md`）诊断失败轨迹并定向修复。
+  - `gepa_pareto`：在通过率、P0 零失误、Token 开销与延迟之间做多目标 Pareto 前沿寻优。
+  - `harness2_ppc`：无金标对照式 Propose–Probe–Compose 探测，并跨轮持久化经验库 `R`。
+- **可证伪决策声明与严格 Holdout 隔离**：每次候选变更附带 `DecisionManifesto` 并做下轮翻转归因（Flip Attribution）；演化与在线服务物理屏蔽 `gold-holdout.jsonl`，仅在独立离线 `evaluate` / `verify` 阶段执行配对 A/B 与 SHA-256 防篡改复算。
+
+### 5. 生产级协议网关、KV-Cache 优化与灰度治理
+- **多模型后端与 DeepSeek 预设**：原生支持 OpenAI 兼容协议（内置 DeepSeek `configs/deepseek.yaml` 与 `gpt-4.1-mini` 配置）、Ollama 本地模型及零外部依赖 `ReplayProvider`；严格 `json_schema` 结构化输出优先并在不兼容上游自动降级 `json_object`。
+- **KV-Cache 静态前缀与上下文压缩**：`messages[0]` 严格由不可变 `HarnessTree` 生成，每轮动态技能、记忆、实时产品快照与 VOC 痛点统一经 `dynamic_context` 在用户侧注入，避免前缀缓存失效；工具观察超过 `compact_history_after_turns` 时自动折叠历史轮次并记录 `cached_prompt_tokens` 与 OpenTelemetry `gen_ai.*` 属性。
+- **标准协议与控制面控制台**：暴露 `POST /v1/responses`（OpenAI Responses API）、`POST /v1/chat/completions`、`POST /mcp`（MCP JSON-RPC 2.0 `2025-11-25`）、AAIF `SKILL.md` 三级渐进式披露接口、SQLite WAL 持久化、一致性哈希金丝雀灰度路由、自动熔断回滚、Prometheus `/metrics` 及内置 4-Tab Web 控制台。
+
+---
+
+## 系统架构
 
 ```mermaid
 flowchart TB
-    subgraph FE["前端工作台（Zero-Build 静态 Console：index.html + app.js + app.css）"]
-        T1["Tab 1 · 合规与 VOC 协同对话<br/>发起提问 / 查看回执与证据 / 4D Judge 评分 / 人工纠错"]
-        T2["Tab 2 · 8-组件注册表 & Skills<br/>版本列表 / 组件 Diff / AAIF SKILL.md 3 级查看"]
-        T3["Tab 3 · 后台自我进化 (SSE)<br/>选策略启动任务 / 实时事件流 / Holdout 盲测复算"]
-        T4["Tab 4 · 灰度路由 · 熔断 · 回归集<br/>流量滑块 / 一键回滚 / 失败挖掘与纠错审核"]
+    subgraph Clients["接入层 (Web Console · OpenAI SDK · MCP Client · CLI)"]
+        UI["4-Tab Control Console (HTML/JS)"]
+        OAI["/v1/responses & /v1/chat/completions"]
+        MCP["POST /mcp (JSON-RPC 2.0)"]
+        CLI["harness-rsi CLI"]
     end
 
-    subgraph GW["FastAPI 网关层（harness_rsi/backend/app.py + mcp.py）"]
-        API_BIZ["业务接口：/api/v1/orchestrate · /diagnose · /chat"]
-        API_OAI["OpenAI 兼容接口：/v1/responses · /v1/chat/completions"]
-        API_MCP["MCP 标准协议：POST /mcp（JSON-RPC 2.0 工具与资源）"]
-        API_CTL["控制面接口：/harnesses · /routing · /evolution/jobs · /feedback · /skills"]
+    subgraph DataPlane["数据面 (FastAPI + Multi-Agent + Runtime)"]
+        RTR["TrafficRouter + 熔断器<br/>Sticky Hash: Stable / Canary / Shadow"]
+        INT["3-Way IntentRouter<br/>创作 · 改写 · 合规 · VOC · 转人工"]
+        ORCH["MultiAgentOrchestrator"]
+        CW["CopywritingEngine<br/>结构化草稿 + 3C 护栏重写闭环"]
+        RT["HarnessAgentRuntime<br/>KV-Cache 静态前缀 + 超轮折叠 + OTel"]
+        CTX["上下文与检索底座<br/>Hybrid RAG (Qdrant+BM25) · 3-Tier Memory · AAIF SKILL.md"]
     end
 
-    subgraph DP["后端数据面（接业务请求、拿证据、写记忆、控灰度）"]
-        RTR["TrafficRouter + 熔断器<br/>按 sticky_key 确定性分流 Stable / Canary / Shadow"]
-        ORCH["MultiAgentOrchestrator<br/>三路意图识别 → 主/辅 Subagent 并行协同"]
-        MEM["3-Tier Memory<br/>Redis 短期对话 + Qdrant 原生 user_id 过滤情景/画像"]
-        RAG["Hybrid RAG<br/>多查询拆解 → Qdrant 向量 + BM25 → RRF 融合去重"]
-        SKL["AAIF SKILL.md 加载器<br/>Level 1 目录 → Level 2 指令 → Level 3 参考细则"]
-        RT["HarnessAgentRuntime<br/>KV-Cache 静态前缀 + 超轮折叠 + 确定性护栏中间件 + OTel 追踪"]
+    subgraph Knowledge["产品知识与 VOC 采集"]
+        SPEC["ProductSpecSnapshot & SpecDiff<br/>飞书长文抽取 · 历史 Hit/Flop 导入"]
+        VOC["ProductWatchlist & CommentVOCMiner<br/>去重脱敏 · 痛点聚类 · 打脸负反馈"]
     end
 
-    subgraph CP["后端控制面（异步自我进化、安全门禁与版本发布）"]
-        DB["SQLite WAL 控制面库<br/>回执 Receipts · 反馈 · 回归集 · 版本 · 任务状态"]
-        FM["FailureMiner 失败挖掘机<br/>失败回执 + 已采纳人工纠错 → 回归测试集"]
-        EW["EvolutionWorker (asyncio + SSE)<br/>Meta-Harness / GEPA Pareto / Harness2 PPC"]
-        GATE["4-Step HarnessGate<br/>Step0 边界防注入 → Step1 回归集 → Step2 双种子验证 → Step3 晋升"]
-        HOLD["Holdout 严格隔离盲测<br/>gold-holdout.jsonl 独立配对 A/B + SHA-256 防篡改复算"]
+    subgraph ControlPlane["控制面 (SQLite WAL + Async Worker)"]
+        DB["ControlPlaneDB<br/>版本 · 回执 · 反馈 · 回归集 · 产品/VOC"]
+        REG["HarnessRegistry<br/>8-组件 SHA-256 不可变版本 & Diff"]
+        EW["EvolutionWorker (asyncio + SSE)<br/>copywriting_evo / meta_harness / gepa / harness2"]
+        GATE["Safety Gate<br/>Step0 边界校验 · 硬合规/回归集 · 双种子/Pairwise Judge"]
+        HOLD["Holdout Verifier<br/>隔离盲测 A/B + Bootstrap CI + SHA-256 校验"]
     end
 
-    FE --> GW
-    API_BIZ & API_OAI & API_MCP --> RTR
-    API_CTL --> DB & EW & RTR
-    RTR --> ORCH
-    RTR -->|每次 Canary 回执检测| DB
-    ORCH <--> MEM & RAG & SKL
-    ORCH --> RT
-    RT -->|写入回执/Trace/OTel| DB
-    DB -->|P0 / 失败超阈值| RTR
-    DB --> FM --> EW --> GATE
-    GATE -->|通过则注册新 SHA-256 版本| DB
-    GATE -.->|严禁加载 Holdout 真值| HOLD
+    Clients --> RTR --> INT --> ORCH
+    ORCH <--> CTX
+    ORCH --> CW & RT
+    SPEC & VOC --> CTX & DB
+    CW & RT -->|Receipts / Traces / P0| DB
+    DB -->|Canary 异常率超阈值| RTR
+    DB --> EW --> GATE --> REG --> RTR
+    CLI --> EW & HOLD
 ```
 
 ---
 
-## 讲清楚前后端是怎么协同跑起来的
+## 8-组件 `HarnessTree` 结构
 
-### 1. 前端（`harness_rsi/backend/static/`）
+每版 Harness 以不可变 SHA-256 快照存储在以下 8 个规范文件中，支持组件级 `unified_diff` 与白名单边界校验：
 
-前端故意保持轻量可控，由 FastAPI 直接托管 `index.html`、`app.css`、`app.js`（所有动态 HTML 渲染已做 XSS 转义），按 **4 个职责清晰的 Tab** 组织：
-- **Tab 1 · VOC Agent & 回执**：输入真实业务问题（例如“小红书文案写绝对第一合规吗？最近哪个版本电池投诉最多？”），调用 `POST /api/v1/orchestrate`；页面会展示路由出的意图、并行调度的 Subagent、注入的 `SKILL.md`、三级记忆命中数、引用证据 ID 和**唯一回执 ID（`X-Harness-Receipt-Id`）**。用户还可以点 **4 维 Judge 评测**（`POST /api/v1/judge/evaluate`）打分，或直接针对该回执提交人工纠错（`POST /api/v1/feedback`）。
-- **Tab 2 · Harness 注册表 & Diff + AAIF Skills**：查看 `v0`、`v1` 等不可变版本状态与 SHA-256 哈希，对比任意两版 **8 个组件** 的 `unified_diff`（`GET /api/v1/harnesses/{v1}/diff/{v2}`），一键全量上线；下方可直接点击每个 **AAIF `SKILL.md` 技能卡片** 逐级展开 Level 2 指令和 Level 3 参考手册，并查看 `POST /mcp` 与 `/v1/responses` 协议接入状态。
-- **Tab 3 · 演化任务（SSE）**：选择进化策略（`meta_harness` / `gepa_pareto` / `harness2_ppc`）和基线版本，提交异步进化任务（支持 `Idempotency-Key` 防重提交），通过 `EventSource` 实时接收 `candidate_proposed` / `candidate_accepted` / `candidate_rejected` 进度流，结束后可触发隔离 Holdout 盲测复算（`POST /api/v1/evolution/jobs/{job_id}/evaluate-holdout`）。
-- **Tab 4 · 灰度路由 · 熔断 · 回归集**：拖动滑块设置 Canary 灰度流量比例（0–100%）或 Shadow 影子对照（`PUT /api/v1/routing`）；一旦线上 Canary 触发 P0 错误或失败率超标，自动熔断记录会立刻显示在这里；右侧可一键把失败回执和已审批的人工纠错挖掘进持久化回归测试集（`POST /api/v1/regression-suite/mine`）。
-
-### 2. 后端内部两条核心链路
-
-**链路 A：一次用户合规 + VOC 复合提问是怎么处理的？（数据面）**
-1. **灰度分流**：`TrafficRouter` 按 `sticky_key` 哈希决定这次请求走 `stable` 还是 `canary` 版本的 8-组件 Harness。
-2. **意图识别**：`IntentRouter` 融合 LLM Few-shot（45%）、字符/词元向量相似度（30%）和关键词规则（25%）打分，识别出这是复合问题（`compliance_audit` + `voc_version`）。
-3. **加载记忆与技能**：异步并发读取 Redis 中的近期对话（Working Memory）和 Qdrant 中按 **`user_id` 原生过滤** 的历史情景与巩固后的用户画像（Episodic & Profile Memory）；`DynamicSkillLoader` 按 **Level 1 目录 → Level 2 正文** 挑出匹配技能，放到动态 `context`（**不污染 `system prompt` 前缀，保住大模型 KV Prompt Cache**）。
-4. **多路并行协同**：`compliance_auditor` 跑混合 RAG（多查询拆解 → Qdrant 稠密向量 + BM25 稀疏检索 → RRF 融合去重）并调 `read_claims` 核对宣传与生效条款；`voc_analyst` 调 `count_posts` / `find_evidence` 统计版本故障。
-5. **运行时护栏与记录**：`HarnessAgentRuntime` 在多轮交互超阈值时自动折叠旧工具输出，并在 `final` 交卷前强制用代码核验分母、未知版本桶和证据 ID。结果生成 `Receipt ID` 存入 SQLite WAL；如果是 `canary` 流量，还会立刻触发滑窗熔断检查。
-
-**链路 B：后台是如何“自己进化自己”的？（控制面）**
-1. **采集失败证据**：`FailureMiner` 把线上报错回执和人工审核通过的纠错转成回归用例；`TraceFilesystem` 把每轮轨迹写成结构化文件 + 分层摘要 `analysis_overview.md`。
-2. **提出修改与假说（AHE 决策声明）**：`EvolutionWorker` 在后台线程池里执行选定策略（`Meta-Harness` 像工程师一样 `grep` 报错轨迹；`GEPA Pareto` 联合优化准确率与 Token 成本；`Harness2 PPC` 无金标对照探测并沉淀经验库 `R`）。每次改动都附带 `prior_attempts`（避免重复踩坑）和可证伪的 `DecisionManifesto`（证据、根因、预期修复、回归风险）。
-3. **4 道安全门禁（`HarnessGate`）**：
-   - **Step 0 (`boundary_guard`)**：先做静态体检——禁止修改白名单外组件、禁止把测试集 ID（`SYN-*`）或提示词注入写进 Harness、校验所有路由/RAG 数值边界；同一哈希的重复候选直接去重跳过。
-   - **Step 1 (`regression_suite`)**：必须跑通全部历史错题回归集，**零退步、零新 P0**。
-   - **Step 2 (`validation_confirm`)**：用两个不同随机种子在验证集上配对复核，并验证是否满足 AHE **翻转归因**（预期修好的题确实 `fail → pass`）。
-   - **Step 3 (`suite_promotion`)**：把这次新修好的题自动晋升进永久回归集，防止未来倒退。
-4. **严格 Holdout 盲测**：整个进化过程和 `TraceFilesystem` **物理禁止读取 `gold-holdout.jsonl`**；只有最终发布前才由 `evaluate_holdout` / `verify_holdout_run` 打开盲测集做双盲 A/B 并做 SHA-256 防篡改校验。
-
----
-
-## 对标 2026 热门 GitHub Agent 实践：我们吸收了什么、清理了什么？
-
-本项目深度对标 2026 年 GitHub 上最受关注的 Agent 与 Harness 工程项目，落地的核心机制如下：
-
-| 对标的 2026 热门 GitHub 仓库 | 核心工程实践 | 本项目的落地实现 |
+| # | 文件路径 | 职责说明 |
 |---|---|---|
-| [**Human-Agent-Society/reef**](https://github.com/Human-Agent-Society/reef) | 控制面/数据面分离、Receipt 回执、OpenAI **Responses API**、文件树导出、GEPA Pareto | [`harness_rsi/backend/`](harness_rsi/backend/) · `POST /v1/responses` · `GET /api/v1/harnesses/{v}/files` · [`gepa.py`](harness_rsi/evolution/gepa.py) |
-| [**china-qijizhifeng/agentic-harness-engineering**](https://github.com/china-qijizhifeng/agentic-harness-engineering) | AHE 三层可观测性：分层轨迹摘要、`DecisionManifesto`、下轮**翻转归因（Flip Attribution）** | [`traces.py`](harness_rsi/traces.py) (`analysis_overview.md`) · [`models.py`](harness_rsi/models.py) (`DecisionManifesto`) · [`evolution/base.py`](harness_rsi/evolution/base.py) |
-| [**stanford-iris-lab/meta-harness**](https://github.com/stanford-iris-lab/meta-harness) | 基于文件系统的 Trace Archive（`list`/`grep`/`read`/`compare`）与祖先分支诊断 | [`traces.py`](harness_rsi/traces.py) · [`meta_harness.py`](harness_rsi/evolution/meta_harness.py) |
-| [**google-research/harness2**](https://github.com/google-research/harness2) | 无金标对照式 Propose–Probe–Compose 与持久化经验库 `R` | [`harness2.py`](harness_rsi/evolution/harness2.py) (`meta.json` 独立索引持久化) |
-| [**A-EVO-Lab/a-evolve**](https://github.com/A-EVO-Lab/a-evolve) | 可插拔 `EvolutionStrategy` / `EvolutionEngine` 协议解耦工作区与不可变发布件 | [`evolution/base.py`](harness_rsi/evolution/base.py) |
-| [**neosigmaai/auto-harness**](https://github.com/neosigmaai/auto-harness) | 4-Step 回归安全门禁 + 线上失败挖掘机 + 自动用例晋升 | [`gating.py`](harness_rsi/gating.py) · [`FailureMiner`](harness_rsi/traces.py) |
-| [**langchain-ai/deepagents**](https://github.com/langchain-ai/deepagents) | 精简 Harness 原则、KV-Cache 静态系统前缀不漂移、超轮工具观察压缩 | [`runtime.py`](harness_rsi/runtime.py) · [`orchestrator.py`](harness_rsi/orchestrator.py) |
-| [**agentskills/agentskills**](https://github.com/agentskills/agentskills) | Linux 基金会 AAIF 开放目录标准 `SKILL.md` + **三级渐进式披露** | [`skills.py`](harness_rsi/skills.py) · [`skills_library/`](harness_rsi/skills_library/) |
-| [**modelcontextprotocol/python-sdk**](https://github.com/modelcontextprotocol/python-sdk) | MCP JSON-RPC 2.0（`2025-11-25` 规范）暴露只读工具与技能/配置资源 | [`backend/mcp.py`](harness_rsi/backend/mcp.py) (`POST /mcp`) |
-| [**mem0ai/mem0**](https://github.com/mem0ai/mem0) | 原生按 `user_id` 租户过滤、多信号融合检索与同维度用户画像合并 | [`memory.py`](harness_rsi/memory.py) |
-
-### 本次审计查明并修正的过时设计 / 工程隐患
-
-1. **清理幽灵依赖与陈旧默认配置**：移除了 `pyproject.toml` 中声明却从未导入的框架包，避免“伪框架依赖”；默认 OpenAI 模型从上代小模型升级为 `gpt-4.1-mini`（并同步单价与严格 `json_schema` Structured Outputs 校验，遇到不兼容上游自动降级回 `json_object`）。
-2. **修复破坏 LLM KV Prompt Cache 的设计**：过去 `orchestrator.py` 每轮用 `model_copy` 往静态 `solver_prompt` 后拼接动态技能、`providers.py` 往 `messages[0]` 追加 Schema，导致命中不了前缀缓存。现在统一将动态技能、记忆摘要和 Schema 提示后移至用户消息侧，并在 `ExecutionTrace` 与 `/metrics` 记录 `cached_prompt_tokens` 与 OpenTelemetry `gen_ai.*` 语义属性。
-3. **补齐超长轮次上下文压缩与 Qdrant 租户隔离**：在 `runtime.py` 真正落地 `compact_history_after_turns`（超过轮次阈值时将旧工具返回折叠成保留 ID 与计数的摘要）；在 `memory.py` 改用 Qdrant 原生 `Filter(must=[FieldCondition(key="user_id", ...)])` 替代“全表召回后再过滤”的跨租户挤出隐患，并按 `(user_id, primary_intent)` 合并更新用户画像。
-4. **修复多处逻辑与文档一致性 Bug**：统一将旧版组件数表述与界面文案全面对齐为 **8-组件 `HarnessTree`**；修复 `Harness2` `INDEX.md` 覆盖历史行指标的 Bug 与 `db.py` 空字典结果判断 Bug；把 `/api/v1/orchestrate` 接入真实 `status`、`p0_error` 上报与金丝雀熔断器。
+| 1 | `prompts/solver_system.md` | 核心系统提示词与输出契约（保持 KV-Cache 静态前缀稳定） |
+| 2 | `tool_guidance/tools.yaml` | 工具调用约束与参数规范（`count_posts` / `find_evidence` / `read_claims`） |
+| 3 | `skills/sop.json` | JSON Schema 校验的结构化作业流程与写作/核查约束（`sop_skill`） |
+| 4 | `guardrails/verifiers.yaml` | 运行时确定性护栏开关（前提条件保护、分母去重、证据绑定、最大重试次数） |
+| 5 | `context/policy.yaml` | 观察字符上限、检索 Top-K 及超轮上下文折叠阈值（`compact_history_after_turns`） |
+| 6 | `memory/experience_library.jsonl` | 经门禁验证的 `ExperienceEntry` 经验库 `R`（`cue` → `lesson` + 证据追溯） |
+| 7 | `routing/intent_policy.yaml` | 三路意图融合权重、复合意图阈值与高危升级关键词 |
+| 8 | `rag/policy.yaml` | 多查询拆解数、稠密向量 / BM25 权重、RRF 参数与重排截断数 |
 
 ---
 
-## 代码目录导航（人话版）
+## 关键工作流
+
+### 在线服务链路（创作 / 审校 / 归因）
+1. **灰度分流**：`TrafficRouter` 按 `sticky_key` 将请求路由至 `stable` 或 `canary` 版本（可选 `shadow` 旁路镜像）。
+2. **上下文装配**：`IntentRouter` 识别请求意图；若为小红书创作或改写，并发加载最新 `ProductSpecSnapshot`（含 `approved` 参数与 `deprecated_claims`）、混合 RAG 召回的 `Hit` 参考与法规文档、`LiveVOCInsight` 近期评论痛点、AAIF `SKILL.md` 及三级记忆。
+3. **护栏校验与重写**：`CopywritingEngine` 或 `HarnessAgentRuntime` 在输出前执行确定性规则校验（违禁绝对词、过期口径、未上线功能、必备机型/测试前提、标题与标签格式、证据引用真实性），不通过则附具体错误原因自动重试修正。
+4. **回执审计与自动熔断**：每次请求生成唯一 `X-Harness-Receipt-Id` 写入 SQLite WAL；`canary` 流量一旦在滑动窗口内触发 P0 错误或失败率超阈值，熔断器自动将 `canary_weight` 重置为 `0` 并切回 `stable`。
+
+### 离线自进化链路（反馈 / 评论 / 文档变更驱动）
+1. **失败与反馈挖掘**：收集两类信号——产品文档改版产出的 `spec_drift` 用例、评论区采集挖掘的 `voc_backfire` 负反馈，以及控制面人工审核通过的 `feedback` 与线上失败回执。
+2. **候选生成与决策声明**：`EvolutionWorker` 在后台线程池运行选定策略，生成 `HarnessPatch` 与 `DecisionManifesto`，先经 Step 0 静态安全扫描（白名单组件、防提示词注入、防数据泄漏、策略数值边界检查）及哈希去重。
+3. **安全门禁与灰度发布**：
+   - 分析/诊断任务走 4-Step 门禁（回归集零退步 → 双种子验证 + AHE 翻转归因 → 自动晋升回归集）；
+   - 3C 文案创作（`copywriting_evo`）走双层门禁（100% 通过硬合规/参数护栏 → 位置交换双盲 Pairwise Judge 胜出）。
+   门禁通过后注册新版本，并支持自动全量或按比例灰度放量。
+
+---
+
+## 目录结构
 
 ```text
 Marketing-RSI/
-├── AGENTS.md                        # 给编码 Agent 看的仓库规范与 Holdout 隔离边界
-├── harness_rsi/                     # v2 核心代码包
-│   ├── models.py                    # 8-组件 HarnessTree、DecisionManifesto、ExecutionTrace 数据模型
-│   ├── seed.py                      # v0 初始基线 Harness 构建器
-│   ├── runtime.py                   # 单 Case 执行循环：静态前缀 + 上下文压缩 + 确定性护栏 + OTel 属性
-│   ├── intent.py                    # 三路融合意图路由（LLM + 哈希向量 + 关键词规则）
-│   ├── rag.py                       # Qdrant 稠密向量 + BM25 稀疏检索 + RRF 融合 + 哈希去重
-│   ├── memory.py                    # Redis 短期记忆 + Qdrant 原生过滤情景/画像记忆
-│   ├── skills.py & skills_library/  # AAIF SKILL.md 目录标准加载器与 3 级渐进式披露
-│   ├── orchestrator.py              # 多智能体并行协同（合规审校 / VOC 归因 / 高危人工升级）
-│   ├── judge.py                     # 4 维度 LLM-as-Judge 质量评分器
-│   ├── providers.py                 # 统一模型网关：Replay（离线确定性）/ Ollama / OpenAI Structured Outputs
-│   ├── traces.py                    # TraceFilesystem 轨迹文件系统（含 analysis_overview.md）与 FailureMiner
-│   ├── gating.py                    # 4-Step Auto-Harness 安全与回归门禁
-│   ├── holdout.py                   # 独立盲测评估与 SHA-256 防篡改复算验证
-│   ├── cli.py                       # `harness-rsi` 命令行入口
-│   ├── evolution/                   # 3 种可插拔进化策略（meta_harness / gepa_pareto / harness2_ppc）
-│   └── backend/                     # FastAPI 控制面 & 数据面、MCP、SQLite WAL、Prometheus 指标、前端 Console
-├── medicalrsi/                      # 保留的原医疗 RSI 模块及营销基准数据/工具/评分契约
-├── configs/harness_rsi.yaml         # 模型、预算、门禁与熔断器默认配置
-├── docker-compose.yml               # Redis + Qdrant + harness-server 一键容器编排
-└── tests/                           # 完整单元与端到端测试（marketing + harness_rsi）
+├── AGENTS.md                        # 仓库开发约束（Holdout 隔离、KV-Cache 前缀、AAIF Skills 规范）
+├── configs/
+│   ├── harness_rsi.yaml             # 默认运行配置（Ollama / OpenAI gpt-4.1-mini / 门禁与熔断阈值）
+│   └── deepseek.yaml                # DeepSeek OpenAI-compatible 预设配置
+├── harness_rsi/
+│   ├── models.py                    # 8-组件 HarnessTree、DecisionManifesto、ExecutionTrace 模型
+│   ├── seed.py                      # v0 基线 Harness 构建器
+│   ├── products.py                  # ProductSpecSnapshot、飞书长文解析器、SpecDiff、历史笔记导入
+│   ├── voc_crawler.py               # ProductWatchlist、URL 脱敏清洗、CommentVOCMiner、连接器
+│   ├── copywriting.py               # 3C 小红书 CopywritingEngine 与确定性合规/条件重写护栏
+│   ├── runtime.py                   # 单 Case 运行时循环、超轮上下文折叠、确定性核验与 OTel 属性
+│   ├── intent.py                    # 三路融合意图识别器（含创作/改写/合规/VOC/升级）
+│   ├── rag.py                       # Qdrant + BM25 混合 RAG（支持产品文档/Hit笔记/VOC 热索引）
+│   ├── memory.py                    # Redis 短期记忆 + Qdrant 原生租户过滤情景与画像记忆
+│   ├── skills.py & skills_library/  # AAIF SKILL.md 加载器（3 级披露）与 4 个内置技能包
+│   ├── orchestrator.py              # MultiAgentOrchestrator（创作/审校/VOC/升级编排）
+│   ├── judge.py                     # 4D LLM-as-Judge 与位置交换双盲 Pairwise 裁判
+│   ├── providers.py                 # Replay / Ollama / OpenAI-compatible (DeepSeek/OpenAI/vLLM) 网关
+│   ├── traces.py                    # TraceFilesystem（含 analysis_overview.md）与 FailureMiner
+│   ├── gating.py                    # Step 0-3 门禁与 3C 创作双层门禁
+│   ├── holdout.py                   # 隔离 Holdout 配对 A/B 评估与 SHA-256 防篡改校验
+│   ├── evolution/                   # copywriting_evo / meta_harness / gepa_pareto / harness2_ppc
+│   └── backend/                     # FastAPI 控制面与数据面、MCP 服务、SQLite WAL、Prometheus、Web Console
+├── medicalrsi/                      # 底层营销基准数据集生成器、只读 SQLite 工具与客观评分契约
+├── docs/architecture/               # 架构参考与设计细节说明
+├── docker-compose.yml               # Redis + Qdrant + harness-server 容器编排
+└── tests/                           # marketing 契约测试 + harness_rsi 单元与端到端测试
 ```
 
 ---
 
-## 核心 API 速查表
+## 核心接口速览
 
-| 分层 | 接口 | 说明 |
+| 模块 | HTTP / RPC 接口 | 用途 |
 |---|---|---|
-| **Multi-Agent & Skills** | `POST /api/v1/orchestrate` · `GET /api/v1/skills` · `GET /api/v1/skills/{id}` · `GET .../references/{ref}` · `GET /api/v1/memory/{session_id}` | 三路意图路由 + 混合 RAG + AAIF Skills 3 级渐进式披露 + 三级记忆 + 金丝雀熔断 |
-| **标准 AI 协议网关** | `POST /v1/responses` · `POST /v1/chat/completions` · `POST /mcp` | OpenAI Responses API、Chat Completions 兼容网关、MCP JSON-RPC 2.0（Tools & Resources） |
-| **数据面诊断 & 评测** | `POST /api/v1/diagnose` · `POST /api/v1/chat` · `POST /api/v1/judge/evaluate` | 返回 `X-Harness-Receipt-Id`、`X-Harness-Version`、`X-Harness-Route-Bucket` 及 4D 评分 |
-| **8-组件注册表** | `GET /api/v1/harnesses` · `GET .../files` · `GET .../{v1}/diff/{v2}` · `POST /promote` · `POST /rollback` | SHA-256 不可变版本管理、明文文件树导出、组件级 Diff、原子上下线与回滚 |
-| **灰度路由与熔断** | `GET/PUT /api/v1/routing` · `GET /api/v1/circuit-breaker/events` | 确定性灰度分流、Shadow 对照、P0/失败率超阈值自动熔断 |
-| **演化闭环与挖掘** | `POST /api/v1/evolution/jobs` (`Idempotency-Key`) · `GET /.../events` · `POST /.../evaluate-holdout` · `POST /api/v1/feedback` · `POST /api/v1/regression-suite/mine` | 异步演化任务、SSE 实时日志、隔离 Holdout 盲测、人工纠错审核与失败样本挖掘 |
-| **健康检查与观测** | `GET /healthz` · `GET /readyz` · `GET /metrics` | 探针（含 8-组件 / Skills / MCP 状态）与 Prometheus 指标（含 `harness_cached_tokens_total`） |
+| **3C 产品与规格快照** | `GET/POST /api/v1/products` · `GET/POST /api/v1/products/{id}/spec` | 注册产品；上传飞书长文生成快照、计算 `SpecDiff`、挖掘 `spec_drift` 用例并热更新 RAG |
+| **历史笔记与 VOC 监控** | `POST /api/v1/products/{id}/notes/import` · `GET/PUT .../watchlist` · `POST .../snapshots/ingest` · `POST .../watchlist/run` · `GET .../voc-insights` | 批量导入 Hit/Flop CSV/JSON；配置产品监控规则；推送或拉取清洗后的评论/搜索快照并挖掘痛点与打脸样本 |
+| **文案创作 & 协同编排** | `POST /api/v1/copywrite` · `POST /api/v1/orchestrate` | 小红书 3C 文案生成与自动护栏重写；多智能体复合问答与高危升级 |
+| **质量评测** | `POST /api/v1/judge/evaluate` · `POST /api/v1/judge/pairwise` | 单条回执 4D 评分；两版文案位置交换 Pairwise 盲测对比 |
+| **标准 AI 协议网关** | `POST /v1/responses` · `POST /v1/chat/completions` · `POST /mcp` | OpenAI Responses / Chat Completions 兼容接口；MCP Streamable HTTP (`2025-11-25`) |
+| **Harness 注册与演化** | `GET /api/v1/harnesses` · `GET .../files` · `GET .../{v1}/diff/{v2}` · `POST /promote` · `POST /rollback` · `POST /api/v1/evolution/jobs` (`SSE`) | SHA-256 不可变版本管理、文件树导出、组件 Diff、异步进化与 Holdout 复算 |
+| **灰度路由、反馈与观测** | `GET/PUT /api/v1/routing` · `GET /api/v1/circuit-breaker/events` · `POST /api/v1/feedback` · `GET /api/v1/skills` · `GET /readyz` · `GET /metrics` | 一致性哈希灰度配置、熔断审计、人工纠错审核、AAIF Skills 3 级查看与 Prometheus 指标 |
 
 ---
 
-## 3 分钟快速跑起来
+## 快速开始
 
-### 1. 创建环境并安装依赖（Python 3.12，推荐 `uv` 或原生 `venv`）
+### 1. 安装依赖（Python 3.12）
 
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install -e ".[marketing,backend,dev]"
-# 若未安装 uv，可用：python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[marketing,backend,dev]"
 ```
 
-### 2. 零 API Key 跑通完整离线 CLI 闭环
+> 若未安装 `uv`，可使用标准 `python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[marketing,backend,dev]"`。
+
+### 2. 启动控制台（离线 Replay 模式 vs DeepSeek 实测模式）
 
 ```bash
-# 1. 生成 20 组 60 题合成 VOC 数据集并导出 v0 基线 8-组件 Harness
+# 模式 A：零外部依赖离线演示（fakeredis + Qdrant 内存库 + ReplayProvider，内置联想天禧 AI 示例产品与笔记）
+harness-server --host 127.0.0.1 --port 8000 --provider replay
+
+# 模式 B：接入 DeepSeek OpenAI 兼容接口
+export DEEPSEEK_API_KEY="sk-your-deepseek-key"
+harness-server --config configs/deepseek.yaml --provider openai --host 127.0.0.1 --port 8000
+
+# 模式 C：接入任意 OpenAI 兼容服务（OpenAI / vLLM / OneAPI）
+export HARNESS_LLM_BASE_URL="https://api.openai.com/v1"
+export HARNESS_LLM_API_KEY="sk-..."
+export HARNESS_LLM_MODEL="gpt-4.1-mini"
+harness-server --config configs/harness_rsi.yaml --provider openai --host 127.0.0.1 --port 8000
+```
+
+启动后访问 `http://127.0.0.1:8000/` 打开 Web 控制台。
+
+### 3. 使用 Docker Compose 部署
+
+```bash
+export HARNESS_LLM_API_KEY="sk-..."
+export HARNESS_LLM_BASE_URL="https://api.deepseek.com/v1"
+export HARNESS_LLM_MODEL="deepseek-chat"
+docker compose up --build
+```
+
+### 4. CLI 离线演化与 Holdout 防篡改验证
+
+```bash
+# 生成合成 VOC 基准数据集与 v0 基线 8-组件工作区
 harness-rsi init-demo --dataset data/harness_demo/synthetic-v1 --workspace runs/harness_demo/v0_harness
 
-# 2. 运行任意一种进化策略（meta_harness / gepa_pareto / harness2_ppc）
+# 运行离线进化（可选 meta_harness / gepa_pareto / harness2_ppc）
 harness-rsi evolve --strategy gepa_pareto --dataset data/harness_demo/synthetic-v1 --out runs/harness_demo/gepa_run --provider replay
 
-# 3. 打开隔离 Holdout 集做配对 A/B 评测，并执行防篡改复算校验
+# 隔离 Holdout 配对 A/B 评估与 SHA-256 复算校验
 harness-rsi evaluate --run-dir runs/harness_demo/gepa_run --dataset data/harness_demo/synthetic-v1 --provider replay
 harness-rsi verify --run-dir runs/harness_demo/gepa_run --dataset data/harness_demo/synthetic-v1
 
-# 4. 查看 v0 与演化后 Harness 的 8-组件 Diff
+# 查看组件级 unified diff
 harness-rsi diff --left runs/harness_demo/v0_harness --right runs/harness_demo/gepa_run/frozen_harness
 ```
-
-### 3. 启动前后端控制台（以及接入真实大模型 / Docker）
-
-```bash
-# 离线演示模式（自动启用 fakeredis + Qdrant 内存库 + ReplayProvider）
-harness-server --host 127.0.0.1 --port 8000 --provider replay
-
-# 如需连接真实 OpenAI 兼容模型（OpenAI gpt-4.1-mini / DeepSeek / vLLM）：
-# export HARNESS_LLM_BASE_URL="https://api.openai.com/v1"
-# export HARNESS_LLM_API_KEY="sk-..."
-# export HARNESS_LLM_MODEL="gpt-4.1-mini"
-# harness-server --host 127.0.0.1 --port 8000 --provider openai
-
-# 或使用 Docker Compose 一键拉起 Redis + Qdrant + harness-server：
-# docker compose up --build
-```
-
-启动后访问 `http://127.0.0.1:8000/` 即可打开 **Harness RSI Control Console**。
-
----
-
-## 本地离线实测结果（Deterministic Replay）
-
-在合成 VOC 基准（20 组 60 题：Feedback 18 / Validation 12 / Holdout 30）上，开启确定性回放验证工程链路：
-
-| 进化策略 | Holdout 基线 (v0) | Holdout 进化后 | 失败题数 / P0 错误 | Token 变化 | 机制验证重点 |
-|---|---:|---:|---:|---:|---|
-| `meta_harness` | 26/30 (86.7%) | **30/30 (100%)** | 4 → **0** / P0: 0 → **0** | +2.53% | 通过 `TraceFilesystem` + `analysis_overview.md` 定位 `wrong_count` / `wrong_bucket` 并启用护栏 |
-| `gepa_pareto` | 26/30 (86.7%) | **30/30 (100%)** | 4 → **0** / P0: 0 → **0** | **-48.61%** | 4 维 Pareto 前沿联合优化准确率与上下文压缩 |
-| `harness2_ppc` | 26/30 (86.7%) | **30/30 (100%)** | 4 → **0** / P0: 0 → **0** | +5.09% | 无金标对照分支探测 + 写入持久化经验库 `R`（2 条经验） |
-
-> [!NOTE]
-> 以上数字由离线 `ReplayProvider` 确定性回放测得，用于验证 8-组件演化引擎、4-Step 门禁与 SHA-256 防篡改复算链路；接入真实业务数据集与 LLM API 后请重新执行 `evaluate` 与 `verify`。
 
 ---
 
@@ -267,3 +256,5 @@ harness-server --host 127.0.0.1 --port 8000 --provider replay
 ruff check harness_rsi tests/harness_rsi
 pytest tests/marketing tests/harness_rsi -v
 ```
+
+当前离线回归套件全部 34 项测试通过（覆盖 `tests/marketing/` 契约与指标评分测试，`tests/harness_rsi/` 覆盖 3C 文案创作与护栏重写、飞书长文解析与 `SpecDiff`、评论/搜索 VOC 清洗挖掘、`copywriting_evo`、Pairwise Judge、8-组件门禁、三种通用进化策略、Holdout 隔离防篡改、AAIF Skills、KV-Cache 静态前缀与 MCP/Responses API）。

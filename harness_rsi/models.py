@@ -36,7 +36,7 @@ class ExperienceEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entry_id: str
-    task_type: Literal["trend", "version", "claim", "compliance", "general"]
+    task_type: Literal["trend", "version", "claim", "compliance", "copywriting", "general"]
     cue: str = Field(min_length=3, max_length=240)
     lesson: str = Field(min_length=3, max_length=400)
     evidence_trace_id: str = Field(min_length=1, max_length=120)

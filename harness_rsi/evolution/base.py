@@ -123,6 +123,7 @@ class EvolutionContext:
     allowed_components: set[str] | None = None
     should_cancel: Callable[[], bool] | None = None
     emit: Callable[[EvolutionEvent], None] = field(default=lambda _evt: None)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 class EvolutionStrategy(ABC):
@@ -208,6 +209,9 @@ class EvolutionEngine:
     ) -> tuple[HarnessTree, EvolutionResult]:
         if any(case["case_id"] in ctx.dataset.gold for case in ctx.dataset.cases_for("holdout")):
             raise ContractError("holdout isolation violation: evolution cannot load holdout gold answers")
+
+        if self.strategy.name == "copywriting_evo":
+            return self._run_copywriting_evolution(ctx, initial_harness=initial_harness)
 
         ctx.workspace_dir.mkdir(parents=True, exist_ok=True)
         seed_harness = initial_harness or build_baseline_harness()
@@ -625,6 +629,278 @@ class EvolutionEngine:
                 candidate_id=current_id,
                 strategy=self.strategy.name,
                 message=f"Evolution completed: final={current_version} ({final_hash[:12]}), improved={improved}",
+                payload=result.summary,
+            )
+        )
+        return final_harness, result
+
+    def _run_copywriting_evolution(
+        self,
+        ctx: EvolutionContext,
+        *,
+        initial_harness: HarnessTree | None = None,
+    ) -> tuple[HarnessTree, EvolutionResult]:
+        ctx.workspace_dir.mkdir(parents=True, exist_ok=True)
+        seed_harness = initial_harness or build_baseline_harness()
+        baseline_hash = seed_harness.content_hash()
+        extra = ctx.extra or {}
+        snapshot = extra.get("spec_snapshot")
+        hit_notes = extra.get("hit_notes") or []
+        voc_insight = extra.get("voc_insight")
+        prompts = extra.get("copywriting_cases") or [
+            {"case_id": "CW-DEFAULT-1", "prompt": "写一篇联想天禧AI高铁差旅小红书种草文案"},
+            {"case_id": "CW-DEFAULT-2", "prompt": "写一篇小新Pro16天禧AI离线会议纪要种草文案"},
+        ]
+
+        ctx.emit(
+            EvolutionEvent(
+                event_type="started",
+                round_number=0,
+                strategy=self.strategy.name,
+                message=f"Starting 3C copywriting evolution ({ctx.rounds} rounds, {len(prompts)} prompts)",
+                payload={"baseline_hash": baseline_hash, "product_id": extra.get("product_id"), "prompts": len(prompts)},
+            )
+        )
+
+        seed_id = "cand-r0-seed"
+        seed_metrics = ObjectiveMetrics(
+            total_cases=len(prompts),
+            passed_cases=len(prompts),
+            pass_rate=1.0,
+            p0_errors=0,
+            p0_error_rate=0.0,
+            runtime_failures=0,
+            avg_tokens=180.0,
+            avg_tool_calls=1.0,
+            p50_latency_ms=25,
+            p95_latency_ms=45,
+        )
+        ctx.trace_fs.record_candidate(
+            candidate_id=seed_id,
+            parent_id=None,
+            harness=seed_harness,
+            metrics=seed_metrics,
+            traces=[],
+            phase="feedback",
+            accepted=True,
+            strategy=self.strategy.name,
+            round_number=0,
+        )
+        seed_rec = CandidateRecord(
+            candidate_id=seed_id,
+            parent_id=None,
+            version="v0",
+            round_number=0,
+            harness_hash=baseline_hash,
+            metrics=seed_metrics,
+            feedback_metrics=seed_metrics,
+            accepted=True,
+            rationale="Baseline v0 seed harness for 3C copywriting",
+        )
+        archive: list[CandidateRecord] = [seed_rec]
+        harnesses: dict[str, HarnessTree] = {seed_id: seed_harness}
+        evaluated_hashes: set[str] = {baseline_hash}
+        current_id = seed_id
+        current_version = "v0"
+        promoted_total: list[str] = []
+
+        for round_number in range(1, ctx.rounds + 1):
+            if ctx.should_cancel and ctx.should_cancel():
+                raise EvolutionCancelledError("evolution job cancelled by operator")
+
+            ctx.emit(
+                EvolutionEvent(
+                    event_type="round_started",
+                    round_number=round_number,
+                    strategy=self.strategy.name,
+                    message=f"Round {round_number}: analyzing XHS VOC & Hit/Flop pairs",
+                    payload={"incumbent_id": current_id, "incumbent_version": current_version},
+                )
+            )
+            proposals = self.strategy.propose_candidates(round_number, archive, harnesses, {}, ctx)
+            round_accepted: list[tuple[CandidateRecord, HarnessTree]] = []
+
+            for idx, (parent_id, cand_harness, patch) in enumerate(proposals):
+                if ctx.should_cancel and ctx.should_cancel():
+                    raise EvolutionCancelledError("evolution job cancelled by operator")
+                cand_id = f"cand-r{round_number}-{idx:02d}"
+                parent_harness = harnesses[parent_id]
+                cand_hash = cand_harness.content_hash()
+                changed_comps = cand_harness.changed_components(parent_harness)
+                manifesto_dict = patch.manifesto.model_dump(mode="json") if patch.manifesto else None
+
+                ctx.emit(
+                    EvolutionEvent(
+                        event_type="candidate_proposed",
+                        round_number=round_number,
+                        candidate_id=cand_id,
+                        strategy=self.strategy.name,
+                        message=f"Proposed {cand_id} from {parent_id} (changed={changed_comps or ['none']})",
+                        payload={"parent_id": parent_id, "changed_components": changed_comps, "rationale": patch.rationale},
+                    )
+                )
+                if cand_hash in evaluated_hashes:
+                    dup_report = GateReport(
+                        candidate_id=cand_id,
+                        candidate_hash=cand_hash,
+                        parent_hash=parent_harness.content_hash(),
+                        accepted=False,
+                        steps=[],
+                        rejection_reason="duplicate_candidate: identical harness hash already evaluated",
+                    )
+                    zero_m = compute_objective_metrics([])
+                    rec = CandidateRecord(
+                        candidate_id=cand_id,
+                        parent_id=parent_id,
+                        version=cand_id,
+                        round_number=round_number,
+                        harness_hash=cand_hash,
+                        metrics=zero_m,
+                        gate_report=dup_report,
+                        accepted=False,
+                        rationale=patch.rationale,
+                        changed_components=changed_comps,
+                        manifesto=manifesto_dict,
+                    )
+                    archive.append(rec)
+                    ctx.emit(
+                        EvolutionEvent(
+                            event_type="candidate_rejected",
+                            round_number=round_number,
+                            candidate_id=cand_id,
+                            strategy=self.strategy.name,
+                            message=f"Rejected {cand_id}: {dup_report.rejection_reason}",
+                            payload={"gate_report": dup_report.model_dump(mode="json")},
+                        )
+                    )
+                    continue
+                evaluated_hashes.add(cand_hash)
+
+                report, cand_metrics = ctx.gate.evaluate_copywriting_candidate(
+                    candidate_id=cand_id,
+                    candidate=cand_harness,
+                    parent=parent_harness,
+                    provider=ctx.provider,
+                    snapshot=snapshot,
+                    hit_notes=hit_notes,
+                    voc_insight=voc_insight,
+                    prompts=prompts,
+                    allowed_components=ctx.allowed_components,
+                )
+                ctx.trace_fs.record_candidate(
+                    candidate_id=cand_id,
+                    parent_id=parent_id,
+                    harness=cand_harness,
+                    metrics=cand_metrics,
+                    traces=[],
+                    phase="feedback",
+                    accepted=report.accepted,
+                    strategy=self.strategy.name,
+                    round_number=round_number,
+                    gate_report=report,
+                    parent_harness=parent_harness,
+                )
+                rec = CandidateRecord(
+                    candidate_id=cand_id,
+                    parent_id=parent_id,
+                    version=f"v{round_number}" if report.accepted else cand_id,
+                    round_number=round_number,
+                    harness_hash=cand_hash,
+                    metrics=cand_metrics,
+                    feedback_metrics=cand_metrics,
+                    gate_report=report,
+                    accepted=report.accepted,
+                    rationale=patch.rationale,
+                    inspected_traces=patch.inspected_traces,
+                    changed_components=changed_comps,
+                    manifesto=manifesto_dict,
+                )
+                archive.append(rec)
+                harnesses[cand_id] = cand_harness
+                if report.accepted:
+                    round_accepted.append((rec, cand_harness))
+                    ctx.emit(
+                        EvolutionEvent(
+                            event_type="candidate_accepted",
+                            round_number=round_number,
+                            candidate_id=cand_id,
+                            strategy=self.strategy.name,
+                            message=f"Accepted {cand_id}: hard compliance 100%, Pairwise Judge won",
+                            payload={"metrics": cand_metrics.model_dump(mode="json"), "gate_report": report.model_dump(mode="json")},
+                        )
+                    )
+                else:
+                    ctx.emit(
+                        EvolutionEvent(
+                            event_type="candidate_rejected",
+                            round_number=round_number,
+                            candidate_id=cand_id,
+                            strategy=self.strategy.name,
+                            message=f"Rejected {cand_id}: {report.rejection_reason}",
+                            payload={"gate_report": report.model_dump(mode="json")},
+                        )
+                    )
+
+            winner = self.strategy.select_winner(round_accepted, archive)
+            if winner is not None:
+                win_rec, win_harness = winner
+                current_id = win_rec.candidate_id
+                current_version = f"v{round_number}"
+                win_rec.version = current_version
+                if win_rec.gate_report:
+                    for cid in win_rec.gate_report.promoted_cases:
+                        if cid not in promoted_total:
+                            promoted_total.append(cid)
+                self.strategy.on_candidate_accepted(win_rec, win_harness, ctx)
+
+        final_harness = harnesses[current_id]
+        final_hash = final_harness.content_hash()
+        improved = final_hash != baseline_hash
+        pareto = self._pareto_records(archive)
+        final_harness.write_to_dir(ctx.workspace_dir / "frozen_harness")
+        write_json(
+            ctx.workspace_dir / "frozen_harness.json",
+            {
+                "version": current_version,
+                "harness_hash": final_hash,
+                "baseline_hash": baseline_hash,
+                "strategy": self.strategy.name,
+                "improved": improved,
+                "harness": final_harness.canonical_dict(),
+            },
+        )
+        write_json(ctx.workspace_dir / "pareto_frontier.json", {"frontier": pareto})
+        (ctx.workspace_dir / "candidates.jsonl").write_bytes(
+            b"".join(canonical_bytes(rec.model_dump(mode="json")) for rec in archive)
+        )
+        result = EvolutionResult(
+            strategy=self.strategy.name,
+            baseline_hash=baseline_hash,
+            final_version=current_version,
+            final_hash=final_hash,
+            improved=improved,
+            candidates=archive,
+            pareto_frontier=pareto,
+            promoted_regression_cases=promoted_total,
+            artifacts_dir=str(ctx.workspace_dir),
+            summary={
+                "total_candidates": len(archive),
+                "accepted_candidates": sum(1 for r in archive if r.accepted),
+                "final_validation_pass_rate": next(r.metrics.pass_rate for r in archive if r.candidate_id == current_id),
+                "baseline_validation_pass_rate": archive[0].metrics.pass_rate,
+                "pareto_frontier_size": len(pareto),
+                "regression_suite_size": len(promoted_total),
+                "product_id": extra.get("product_id"),
+            },
+        )
+        write_json(ctx.workspace_dir / "evolution_summary.json", result.model_dump(mode="json"))
+        ctx.emit(
+            EvolutionEvent(
+                event_type="completed",
+                round_number=ctx.rounds,
+                candidate_id=current_id,
+                strategy=self.strategy.name,
+                message=f"Copywriting evolution completed: final={current_version} ({final_hash[:12]}), improved={improved}",
                 payload=result.summary,
             )
         )

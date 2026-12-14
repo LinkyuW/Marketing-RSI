@@ -36,12 +36,13 @@ from medicalrsi.marketing.tools import ToolRunner
 def test_aaif_skill_md_progressive_disclosure_and_path_guard(tmp_path: Path) -> None:
     skills = DynamicSkillLoader()
     listed = skills.list_skills()
-    assert len(listed) == 3
+    assert len(listed) == 4
     assert all(row["format_standard"] == "agent_skills_v1" for row in listed)
 
     # Level 1: catalog
     catalog = skills.render_catalog()
     assert "xhs-compliance" in catalog
+    assert "xhs-3c-copywriting" in catalog
     assert "voc-attribution" in catalog
     assert "emergency-escalation" in catalog
 
@@ -403,7 +404,7 @@ def test_mcp_responses_api_files_and_orchestrate_canary_breaker(tmp_path: Path) 
     with TestClient(app) as client:
         ready = client.get("/readyz").json()
         assert ready["harness_components"] == 8
-        assert ready["skills_count"] == 3
+        assert ready["skills_count"] == 4
         assert ready["mcp_endpoint"] == "/mcp"
 
         # 8-component files export

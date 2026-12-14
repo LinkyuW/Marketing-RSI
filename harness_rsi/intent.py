@@ -12,6 +12,8 @@ from harness_rsi.models import HarnessTree
 from harness_rsi.providers import LLMProvider
 
 IntentLabel = Literal[
+    "xhs_copywriting",
+    "xhs_rewrite",
     "voc_trend",
     "voc_version",
     "compliance_audit",
@@ -21,6 +23,8 @@ IntentLabel = Literal[
 ]
 
 ALL_INTENTS: tuple[IntentLabel, ...] = (
+    "xhs_copywriting",
+    "xhs_rewrite",
     "voc_trend",
     "voc_version",
     "compliance_audit",
@@ -56,15 +60,19 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
 
 
 INTENT_PATTERNS: dict[IntentLabel, tuple[str, ...]] = {
+    "xhs_copywriting": ("写一篇", "写个", "生成文案", "种草文案", "小红书笔记", "写小红书", "天禧", "小新", "thinkbook", "爆点文案"),
+    "xhs_rewrite": ("改写", "重写", "润色", "太像ai", "太硬广", "开头太官方", "修改文案"),
     "voc_trend": ("趋势", "占比", "上升", "下降", "变化", "环比", "变多", "变少", "trend"),
     "voc_version": ("版本", "v1", "v2", "1.0", "2.0", "更新后", "哪个版本", "崩溃", "version"),
-    "compliance_audit": ("合规", "违禁词", "广告法", "宣传", "文案", "条款", "承诺", "一致", "质保", "绝对化", "第一", "唯一", "claim"),
+    "compliance_audit": ("合规", "违禁词", "广告法", "条款", "承诺", "一致", "质保", "绝对化", "第一", "唯一", "claim"),
     "complaint_escalation": ("投诉", "虚假宣传", "行政处罚", "市监局", "起诉", "曝光", "严重", "大规模"),
     "handoff_human": ("转人工", "人工客服", "法务接管", "人工审核", "escalate"),
     "general_qa": ("什么", "如何", "总结", "摘要", "笔记", "反馈", "局限"),
 }
 
 INTENT_PROTOTYPES: dict[IntentLabel, str] = {
+    "xhs_copywriting": "帮我写一篇联想天禧AI ThinkBook小新小红书种草推广文案 标题和正文",
+    "xhs_rewrite": "把刚才生成的小红书文案改写润色得更口语化 不要太硬广",
     "voc_trend": "最近使用问题占比趋势上升还是下降 环比变化统计",
     "voc_version": "哪个版本问题最多 v1 v2 更新后电池故障归因",
     "compliance_audit": "小红书宣传文案绝对化用语广告法合规审查 质保条款一致性",
@@ -141,6 +149,8 @@ class IntentRouter:
             try:
                 few_shot = (
                     "Classify the user message into one intent:\n"
+                    "- '帮我写一篇联想天禧AI小红书种草文案' -> xhs_copywriting\n"
+                    "- '把刚才的文案改写润色得更口语化' -> xhs_rewrite\n"
                     "- '使用问题占比变化了吗？' -> voc_trend\n"
                     "- '哪个版本电池问题最多？' -> voc_version\n"
                     "- '小红书文案写绝对第一和质保一致吗？' -> compliance_audit\n"

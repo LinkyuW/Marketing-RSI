@@ -59,9 +59,11 @@ async function sendChat(msg) {
     const cites = (res.citations || []).map((c) => `- [${c.id}] (${c.source || c.kind}) ${c.title || ""}`).join("\n");
     const intent = res.intent || {};
     const mem = res.memory_context || {};
+    const specLine = res.spec_revision ? `\n[ProductSpec] ${res.product_id || "-"} @ ${res.spec_revision} (compliance=${res.compliance_report?.passed})` : "";
     out.textContent =
       `${res.answer}\n\n` +
-      `[Intent] ${intent.intent}${intent.is_compound ? " + " + intent.secondary_intent + " (复合并行)" : ""} (conf=${intent.confidence}, escalated=${res.escalated})\n` +
+      `[Intent] ${intent.intent}${intent.is_compound ? " + " + intent.secondary_intent + " (复合并行)" : ""} (conf=${intent.confidence}, escalated=${res.escalated})` +
+      specLine + "\n" +
       `[Subagents] ${(res.subagents_used || []).join(" | ")} · [Skills] ${(res.skills_injected || []).join(", ") || "默认"}\n` +
       `[Memory] Redis=${mem.redis_backend} (working=${(mem.working_memory || []).length}, episodic=${(mem.episodic_memory || []).length}, profile=${(mem.user_profile || []).length})\n` +
       `[Receipt] ${res.receipt_id} | Version: ${res.version_id} (${res.route_bucket}) | Guardrails: ${guards}\n` +
@@ -366,11 +368,56 @@ document.getElementById("mine-btn").addEventListener("click", async () => {
   await refreshRoutingAndSuite();
 });
 
+async function refreshProducts() {
+  const box = document.getElementById("products-box");
+  const vocBox = document.getElementById("voc-insights-box");
+  if (!box) return;
+  const data = await api("/api/v1/products");
+  const items = data.items || [];
+  if (!items.length) { box.textContent = "暂无已绑定产品"; return; }
+  box.innerHTML = items.map((p) => `
+    <div class="item-card">
+      <span class="badge ok">${escapeHtml(p.latest_revision || "no-spec")}</span>
+      <strong>${escapeHtml(p.name)}</strong> (${escapeHtml(p.product_id)}) · 历史笔记 ${Number(p.reference_notes_count || 0)} 篇
+    </div>
+  `).join("");
+  if (vocBox) {
+    const pid = items[0].product_id;
+    const voc = await api(`/api/v1/products/${encodeURIComponent(pid)}/voc-insights`);
+    const ins = voc.insight;
+    if (!ins) {
+      vocBox.textContent = "暂未采集评论/搜索 VOC 快照，点击右上角「采集评论/搜索痛点」可模拟拉取并挖掘。";
+    } else {
+      const pains = (ins.top_pain_questions || []).map((q) => `${q.topic}(${q.mentions}次)`).join(" · ") || "无";
+      const bfs = (ins.backfire_claims || []).map((b) => b.lesson_cue).join("；") || "无";
+      vocBox.innerHTML = `
+        <div class="item-card">
+          <span class="badge warn">已挖掘 ${Number(ins.deduped_items || 0)} 条净评价</span>
+          <strong>高频痛点：</strong>${escapeHtml(pains)}<br/>
+          <span style="color:#94a3b8;font-size:0.82rem"><strong>打脸避坑：</strong>${escapeHtml(bfs)}</span>
+        </div>
+      `;
+    }
+  }
+}
+const refreshProdBtn = document.getElementById("refresh-products");
+if (refreshProdBtn) refreshProdBtn.addEventListener("click", refreshProducts);
+const runWatchlistBtn = document.getElementById("run-watchlist");
+if (runWatchlistBtn) {
+  runWatchlistBtn.addEventListener("click", async () => {
+    const data = await api("/api/v1/products");
+    const pid = (data.items && data.items[0]?.product_id) || "lenovo_tianxi_ai_2026";
+    await api(`/api/v1/products/${encodeURIComponent(pid)}/watchlist/run`, { method: "POST" });
+    await refreshAll();
+  });
+}
+
 async function refreshAll() {
   await loadStatus();
   await refreshHarnesses();
   await refreshSkills();
   await refreshReceipts();
+  await refreshProducts();
   await refreshJobs();
   await refreshRoutingAndSuite();
   await refreshFeedback();

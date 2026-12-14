@@ -79,6 +79,7 @@ class EvolutionWorker:
         auto_promote: bool = False,
         canary_weight_on_accept: int = 0,
         idempotency_key: str | None = None,
+        product_id: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         build_strategy(strategy)
         routing = self.db.get_routing() or {}
@@ -97,6 +98,7 @@ class EvolutionWorker:
                 "candidates_per_round": int(candidates_per_round),
                 "auto_promote": bool(auto_promote),
                 "canary_weight_on_accept": int(canary_weight_on_accept),
+                "product_id": product_id,
             },
         )
         if created:
@@ -225,6 +227,32 @@ class EvolutionWorker:
                 payload=evt.payload,
             )
 
+        extra: dict[str, Any] = {}
+        if strategy_name == "copywriting_evo":
+            products = self.db.list_products()
+            target_pid = cfg.get("product_id") or (products[0]["product_id"] if products else None)
+            snap_row = self.db.get_latest_spec_snapshot(target_pid) if target_pid else None
+            hit_notes = self.db.list_reference_notes(target_pid, label="hit", limit=10) if target_pid else []
+            flop_notes = self.db.list_reference_notes(target_pid, label="flop", limit=10) if target_pid else []
+            voc_insight = self.db.get_latest_voc_insight(target_pid) if target_pid else None
+            cw_cases = [
+                {"case_id": "CW-BASE-1", "prompt": f"写一篇 {target_pid or '3C硬件'} 高铁差旅小红书种草文案"},
+                {"case_id": "CW-BASE-2", "prompt": f"写一篇 {target_pid or '3C硬件'} 离线会议纪要与续航体验小红书笔记"},
+            ]
+            for row in reg_rows:
+                if row["origin"] in {"spec_drift", "voc_backfire"}:
+                    det = row["details"]
+                    prompt = det.get("prompt") or det.get("text") or f"围绕 {row['case_id']} 撰写合规小红书文案"
+                    cw_cases.append({"case_id": row["case_id"], "prompt": str(prompt)})
+            extra = {
+                "product_id": target_pid,
+                "spec_snapshot": snap_row["snapshot"] if snap_row else None,
+                "hit_notes": hit_notes,
+                "flop_notes": flop_notes,
+                "voc_insight": voc_insight,
+                "copywriting_cases": cw_cases[:5],
+            }
+
         ctx = EvolutionContext(
             dataset=dataset,
             provider=provider,
@@ -238,6 +266,7 @@ class EvolutionWorker:
             candidates_per_round=int(cfg.get("candidates_per_round", 3)),
             should_cancel=should_cancel,
             emit=on_event,
+            extra=extra,
         )
         engine = EvolutionEngine(build_strategy(strategy_name))
         try:

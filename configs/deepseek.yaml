@@ -1,0 +1,48 @@
+schema_version: 1
+runs_root: runs/harness_rsi
+
+# DeepSeek OpenAI-compatible runtime & 3C copywriting preset
+model:
+  name: gemma4:26b
+  base_url: http://127.0.0.1:11434
+  temperature: 0.0
+  num_ctx: 16384
+  num_predict: 2048
+
+openai:
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-chat
+  temperature: 0.2
+  max_retries: 2
+  # DeepSeek V3/chat cache-miss ~$0.27/1M prompt ($0.00027/1k), completion ~$1.10/1M ($0.0011/1k)
+  cost_per_1k_prompt_usd: 0.00027
+  cost_per_1k_completion_usd: 0.0011
+
+limits:
+  max_model_calls: 10
+  max_tool_calls: 6
+  episode_seconds: 45
+
+evolution:
+  default_strategy: meta_harness
+  rounds: 1
+  candidates_per_round: 3
+  validation_seed: 101
+  confirm_seed: 202
+
+gate:
+  min_pass_gain: 1
+  max_p95_latency_ms: 20000
+  max_avg_tokens: 16000
+
+evaluation:
+  seed: 20261208
+  bootstrap_samples: 200
+  bootstrap_seed: 20261208
+
+routing:
+  breaker_enabled: true
+  breaker_window: 20
+  breaker_min_samples: 5
+  breaker_p0_threshold: 0.10
+  breaker_failure_threshold: 0.20

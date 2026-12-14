@@ -585,7 +585,11 @@ class OpenAICompatibleProvider:
             os.environ.get("HARNESS_LLM_BASE_URL") or openai_cfg.get("base_url") or "https://api.openai.com/v1"
         ).rstrip("/")
         self.api_key = str(
-            os.environ.get("HARNESS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or openai_cfg.get("api_key") or ""
+            os.environ.get("HARNESS_LLM_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or openai_cfg.get("api_key")
+            or ""
         )
         self.model_name = str(
             os.environ.get("HARNESS_LLM_MODEL") or openai_cfg.get("model") or "gpt-4.1-mini"
