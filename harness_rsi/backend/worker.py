@@ -235,10 +235,20 @@ class EvolutionWorker:
             hit_notes = self.db.list_reference_notes(target_pid, label="hit", limit=10) if target_pid else []
             flop_notes = self.db.list_reference_notes(target_pid, label="flop", limit=10) if target_pid else []
             voc_insight = self.db.get_latest_voc_insight(target_pid) if target_pid else None
-            cw_cases = [
-                {"case_id": "CW-BASE-1", "prompt": f"写一篇 {target_pid or '3C硬件'} 高铁差旅小红书种草文案"},
-                {"case_id": "CW-BASE-2", "prompt": f"写一篇 {target_pid or '3C硬件'} 离线会议纪要与续航体验小红书笔记"},
-            ]
+            pain_topics = [str(p.get("topic", "")).strip() for p in (voc_insight or {}).get("top_pain_questions", []) if p.get("topic")]
+            if target_pid and "tianxi" not in target_pid and pain_topics:
+                cw_cases = [
+                    {
+                        "case_id": f"CW-VOC-{idx}",
+                        "prompt": f"围绕「{topic}」写一篇 {target_pid} 小红书真实测评避坑笔记，坦诚产品取舍并核对规格条件",
+                    }
+                    for idx, topic in enumerate(pain_topics[:2], start=1)
+                ]
+            else:
+                cw_cases = [
+                    {"case_id": "CW-BASE-1", "prompt": f"写一篇 {target_pid or '3C硬件'} 高铁差旅小红书种草文案"},
+                    {"case_id": "CW-BASE-2", "prompt": f"写一篇 {target_pid or '3C硬件'} 离线会议纪要与续航体验小红书笔记"},
+                ]
             for row in reg_rows:
                 if row["origin"] in {"spec_drift", "voc_backfire"}:
                     det = row["details"]

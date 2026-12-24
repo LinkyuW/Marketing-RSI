@@ -307,13 +307,14 @@ def test_gating_policy_bounds_ahe_manifesto_dedupe_and_harness2_index(tmp_path: 
     leaked_ip["escalation_keywords"] = ["SYN-20261208-G01-trend"]
     assert not check_boundary_guard(v0.apply_patch(HarnessPatch(rationale="leak", intent_policy=leaked_ip)), v0).passed
 
-    # Run meta_harness: checks manifesto verification, duplicate_candidate dedupe, and analysis_overview.md
+    # Run harness2_ppc: checks manifesto verification and analysis_overview.md
     ds_dir = tmp_path / "ds"
     generate(ds_dir, 20261208)
     ds = load_dataset(ds_dir, include_holdout_gold=False)
     holdout_ids = {c["case_id"] for c in ds.cases_for("holdout")}
-    ws = tmp_path / "ws_meta"
+    ws = tmp_path / "ws_h2_manifesto"
     tfs = TraceFilesystem(ws / "trace_fs", holdout_case_ids=holdout_ids)
+    from harness_rsi.evolution.base import EvolutionStrategy
     from harness_rsi.providers import ReplayProvider
 
     ctx = EvolutionContext(
@@ -326,17 +327,40 @@ def test_gating_policy_bounds_ahe_manifesto_dedupe_and_harness2_index(tmp_path: 
         rounds=1,
         candidates_per_round=3,
     )
-    _, result = EvolutionEngine(build_strategy("meta_harness")).run(ctx)
+    _, result = EvolutionEngine(build_strategy("harness2_ppc")).run(ctx)
     assert (ws / "trace_fs" / "analysis_overview.md").is_file()
-    dup_rejects = [
-        c for c in result.candidates if c.gate_report and c.gate_report.rejection_reason and "duplicate_candidate" in c.gate_report.rejection_reason
-    ]
-    assert dup_rejects
     accepted = [c for c in result.candidates if c.accepted and c.round_number > 0]
     assert accepted
     assert accepted[0].manifesto is not None
     assert accepted[0].manifesto_verification is not None
     assert accepted[0].manifesto_verification["prediction_matched"] is True
+
+    # Verify duplicate_candidate hash dedupe directly in EvolutionEngine
+    class _NoOpDuplicateStrategy(EvolutionStrategy):
+        name = "noop_dup"
+
+        def propose_candidates(self, round_number, archive, harnesses, feedback_traces, ctx):
+            del round_number, feedback_traces, ctx
+            parent = archive[0]
+            h = harnesses[parent.candidate_id]
+            return [(parent.candidate_id, h.apply_patch(HarnessPatch(rationale="dup")), HarnessPatch(rationale="dup"))]
+
+    dup_ws = tmp_path / "ws_dup"
+    dup_ctx = EvolutionContext(
+        dataset=ds,
+        provider=ReplayProvider(ds),
+        runtime=HarnessAgentRuntime(),
+        gate=HarnessGate(),
+        trace_fs=TraceFilesystem(dup_ws / "trace_fs", holdout_case_ids=holdout_ids),
+        workspace_dir=dup_ws,
+        rounds=1,
+        candidates_per_round=1,
+    )
+    _, dup_res = EvolutionEngine(_NoOpDuplicateStrategy()).run(dup_ctx)
+    dup_rejects = [
+        c for c in dup_res.candidates if c.gate_report and c.gate_report.rejection_reason and "duplicate_candidate" in c.gate_report.rejection_reason
+    ]
+    assert dup_rejects
 
     # Harness2 INDEX.md preserves distinct historical candidate metrics
     h2_ws = tmp_path / "ws_h2"

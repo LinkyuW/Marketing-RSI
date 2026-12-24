@@ -30,15 +30,15 @@
 ## 核心能力
 
 ### 1. 3C 硬件小红书文案生成与实时规格防漂移
-- **飞书/长文规格快照（`ProductSpecSnapshot`）**：将非结构化产品功能与卖点文档解析为带版本号（`revision`）与审批状态的规格快照，明确区分 `approved`（可引用参数及必备生效条件）、`pending_do_not_publish`（未发布功能，禁止提前承诺）与 `deprecated_claims`（已下线/禁用口径）。
+- **飞书/长文规格快照（`ProductSpecSnapshot`）**：按行与章节解析非结构化产品文档为带版本号（`revision`）与审批状态的规格快照，明确区分 `approved`（可引用参数及必备生效条件）、`pending_do_not_publish`（未发布功能，禁止提前承诺）与 `deprecated_claims`（已下线/禁用口径），并自动剥离 `（违规原因：…）` / `（需注明…）` 等内部校对语与来源 URL 行。
 - **变更差异与漂移测试挖掘（`SpecDiff`）**：产品文档迭代后自动对比新旧版本差异，生成 `spec_drift` 回归测试用例并热更新 Qdrant + BM25 索引，避免旧话术残留或参数前提条件丢失。
-- **创作与确定性护栏闭环（`CopywritingEngine`）**：结合 AAIF 创作规范、历史爆款（`Hit`）结构与账号人设生成标题/封面文案/正文/标签，输出前由确定性规则校验证据绑定、广告法禁用词、过期口径、适配机型/实测前提与篇幅结构，未通过时自动附带违规明细触发重写并记录 `GuardrailIntervention`。
+- **创作与确定性护栏闭环（`CopywritingEngine`）**：静态前缀与分析型 `solver_prompt` 解耦（仅保留文案职责与按 `product_id` 隔离的经验记忆），对 RAG 证据与 `snapshot`/`VOC`/`Hit` 做去重瘦身；输出前校验广告法绝对词（放行「第一次/第一步」等序数词）、过期口径、未上线功能、必备前提、`internal_meta_leak`（防校对语泄漏）与 `≤ 20` 字标题上限，未通过时自动附带违规明细触发重写并记录 `GuardrailIntervention`。
 - **历史笔记冷启动导入**：支持通过 CSV / JSON 导入历史 `Hit`（爆款）与 `Flop`（低互动）笔记及人工归因诊断，`Hit` 样本进入混合 RAG 风格参考库，`Hit vs Flop` 配对用于偏好评测锚点。
 
 ### 2. 绑定产品的评论区 & 搜索 VOC 挖掘
 - **产品监控配置（`ProductWatchlist`）**：为指定 `product_id` 绑定官方号、监测笔记列表、搜索关键词、Cron 周期与连接器类型（内置离线仿真连接器与本地 Playwright / MediaCrawler 导出文件适配器）。
-- **脱敏清洗与降噪**：接入快照时自动剥离 `xsec_token` 等会话跟踪参数，按内容 SHA-256 去重并过滤纯表情/无意义刷屏文本。
-- **舆情洞察与负反馈回流（`CommentVOCMiner`）**：将净评论与搜索笔记聚类为 `LiveVOCInsight`——高频痛点追问（`top_pain_questions`）热注入检索与创作上下文，质疑虚假或缺少前提条件的“打脸评论”（`backfire_claims`）自动沉淀为 `voc_backfire` 回归用例并推动 Harness 自进化。
+- **脱敏清洗与降噪**：接入快照时自动剥离 `xsec_token` 等会话跟踪参数，按内容 SHA-256 去重，过滤纯表情/刷屏、抽奖/获奖公告、闲置二手帖及无产品实质内容的纯明星应援评论。
+- **舆情洞察与负反馈回流（`CommentVOCMiner`）**：精准聚类 3C 硬件与 AI PC 痛点（品控故障与售后保修、SKU 选配与显卡屏幕、涨价溢价与国补价差、风扇噪音与散热、电源重量与便携取舍、机型适配、能量值额度等）为 `LiveVOCInsight`；按点赞数与多样性上限挖掘高热“打脸/翻车反馈”（`backfire_claims`）自动沉淀为 `voc_backfire` 回归用例。
 
 ### 3. 内容合规审校与社媒 VOC 归因
 - **三路意图识别（`IntentRouter`）**：融合结构化 LLM 分类、字符 n-gram 哈希向量相似度与规则关键词匹配，支持复合意图并行调度（例如同一请求内并行完成合规审校 + VOC 版本归因）及 P0 高危事件转人工升级。
@@ -48,16 +48,14 @@
   - `ThreeTierMemory`：异步 Redis 短期会话记忆 + Qdrant 按 `user_id` 原生 `Filter` 隔离的情景记忆与去重合并用户画像。
 
 ### 4. Harness 闭环自进化与多维安全门禁
-- **4 种可插拔进化策略**：
-  - `copywriting_evo`：面向 3C 文案创作，基于评论区打脸负反馈、历史 `Hit/Flop` 诊断与人工改稿反馈演化 SOP、护栏、RAG 召回及经验库 `R`，由 **硬合规红线（100% 通过）+ 位置交换双盲 Pairwise Judge** 把关。
-  - `meta_harness`：通过文件系统式 `TraceFilesystem`（`list` / `grep` / `read` / `compare` + 分层摘要 `analysis_overview.md`）诊断失败轨迹并定向修复。
-  - `gepa_pareto`：在通过率、P0 零失误、Token 开销与延迟之间做多目标 Pareto 前沿寻优。
+- **2 种可插拔进化策略**：
+  - `copywriting_evo`：面向 3C 文案创作，仅按 `product_id` 隔离向 `experience_memory` 提炼可复用的写作风格、反 Flop 与人工审稿偏好条目（不改动全局 `sop_skill` / `rag_policy` / `context_policy`），由 **硬合规红线（100% 通过）+ 位置交换双盲 Pairwise Judge** 把关。
   - `harness2_ppc`：无金标对照式 Propose–Probe–Compose 探测，并跨轮持久化经验库 `R`。
 - **可证伪决策声明与严格 Holdout 隔离**：每次候选变更附带 `DecisionManifesto` 并做下轮翻转归因（Flip Attribution）；演化与在线服务物理屏蔽 `gold-holdout.jsonl`，仅在独立离线 `evaluate` / `verify` 阶段执行配对 A/B 与 SHA-256 防篡改复算。
 
 ### 5. 生产级协议网关、KV-Cache 优化与灰度治理
 - **多模型后端与 DeepSeek 预设**：原生支持 OpenAI 兼容协议（内置 DeepSeek `configs/deepseek.yaml` 与 `gpt-4.1-mini` 配置）、Ollama 本地模型及零外部依赖 `ReplayProvider`；严格 `json_schema` 结构化输出优先并在不兼容上游自动降级 `json_object`。
-- **KV-Cache 静态前缀与上下文压缩**：`messages[0]` 严格由不可变 `HarnessTree` 生成，每轮动态技能、记忆、实时产品快照与 VOC 痛点统一经 `dynamic_context` 在用户侧注入，避免前缀缓存失效；工具观察超过 `compact_history_after_turns` 时自动折叠历史轮次并记录 `cached_prompt_tokens` 与 OpenTelemetry `gen_ai.*` 属性。
+- **KV-Cache 静态前缀与上下文压缩**：`messages[0]` 严格由不可变 `HarnessTree` 生成（文案链路已与分析型 `solver_prompt` 解耦），每轮动态技能、记忆、实时产品快照与 VOC 痛点统一经 `dynamic_context` 在用户侧注入，避免前缀缓存失效；工具观察超过 `compact_history_after_turns` 时自动折叠历史轮次并记录 `cached_prompt_tokens` 与 OpenTelemetry `gen_ai.*` 属性。
 - **标准协议与控制面控制台**：暴露 `POST /v1/responses`（OpenAI Responses API）、`POST /v1/chat/completions`、`POST /mcp`（MCP JSON-RPC 2.0 `2025-11-25`）、AAIF `SKILL.md` 三级渐进式披露接口、SQLite WAL 持久化、一致性哈希金丝雀灰度路由、自动熔断回滚、Prometheus `/metrics` 及内置 4-Tab Web 控制台。
 
 ---
@@ -90,7 +88,7 @@ flowchart TB
     subgraph ControlPlane["控制面 (SQLite WAL + Async Worker)"]
         DB["ControlPlaneDB<br/>版本 · 回执 · 反馈 · 回归集 · 产品/VOC"]
         REG["HarnessRegistry<br/>8-组件 SHA-256 不可变版本 & Diff"]
-        EW["EvolutionWorker (asyncio + SSE)<br/>copywriting_evo / meta_harness / gepa / harness2"]
+        EW["EvolutionWorker (asyncio + SSE)<br/>copywriting_evo / harness2_ppc"]
         GATE["Safety Gate<br/>Step0 边界校验 · 硬合规/回归集 · 双种子/Pairwise Judge"]
         HOLD["Holdout Verifier<br/>隔离盲测 A/B + Bootstrap CI + SHA-256 校验"]
     end
@@ -167,9 +165,12 @@ Marketing-RSI/
 │   ├── traces.py                    # TraceFilesystem（含 analysis_overview.md）与 FailureMiner
 │   ├── gating.py                    # Step 0-3 门禁与 3C 创作双层门禁
 │   ├── holdout.py                   # 隔离 Holdout 配对 A/B 评估与 SHA-256 防篡改校验
-│   ├── evolution/                   # copywriting_evo / meta_harness / gepa_pareto / harness2_ppc
+│   ├── evolution/                   # copywriting_evo (产品级经验提炼) / harness2_ppc
 │   └── backend/                     # FastAPI 控制面与数据面、MCP 服务、SQLite WAL、Prometheus、Web Console
 ├── medicalrsi/                      # 底层营销基准数据集生成器、只读 SQLite 工具与客观评分契约
+├── data/
+│   ├── legion_y9000p/               # 联想拯救者 Y9000P 2026 规格文档、369 条 VOC、11 篇 Hit/Flop 笔记与校验脚本
+│   └── tianxi_ai/                   # 联想天禧 AI 4.5 规格文档、175 条 VOC、10 篇 Hit/Flop 笔记与校验脚本
 ├── docs/architecture/               # 架构参考与设计细节说明
 ├── docker-compose.yml               # Redis + Qdrant + harness-server 容器编排
 └── tests/                           # marketing 契约测试 + harness_rsi 单元与端到端测试
@@ -231,21 +232,34 @@ export HARNESS_LLM_MODEL="deepseek-chat"
 docker compose up --build
 ```
 
-### 4. CLI 离线演化与 Holdout 防篡改验证
+### 4. 示例数据集（脱敏小红书 VOC & Hit/Flop 样本）
+
+仓库内置两组已完成 URL 脱敏（剥离 `xsec_token` 等追踪参数）的产品实测数据，可直接用于回归测试或导入本地控制台：
+
+- `data/legion_y9000p/`：联想拯救者 Y9000P 2026 规格文档（`legion_y9000p_feishu_spec.md`）、369 条 VOC（`y9000p_xhs_voc.jsonl`）、11 篇 Hit/Flop 笔记（`y9000p_xhs_hit_flop_notes.jsonl`）与采集校验脚本。
+- `data/tianxi_ai/`：联想天禧 AI 4.5 规格文档（`tianxi_ai_4.5_feishu_spec.md`）、175 条 VOC（`xhs_nov_2026_voc.jsonl`）、10 篇 Hit/Flop 笔记（`xhs_nov_2026_hit_flop_notes.jsonl`）与采集校验脚本。
+
+```bash
+python data/legion_y9000p/local_xhs_bundle_y9000p.py validate \
+  --voc data/legion_y9000p/y9000p_xhs_voc.jsonl \
+  --notes data/legion_y9000p/y9000p_xhs_hit_flop_notes.jsonl
+```
+
+### 5. CLI 离线演化与 Holdout 防篡改验证
 
 ```bash
 # 生成合成 VOC 基准数据集与 v0 基线 8-组件工作区
 harness-rsi init-demo --dataset data/harness_demo/synthetic-v1 --workspace runs/harness_demo/v0_harness
 
-# 运行离线进化（可选 meta_harness / gepa_pareto / harness2_ppc）
-harness-rsi evolve --strategy gepa_pareto --dataset data/harness_demo/synthetic-v1 --out runs/harness_demo/gepa_run --provider replay
+# 运行离线进化（默认 harness2_ppc）
+harness-rsi evolve --strategy harness2_ppc --dataset data/harness_demo/synthetic-v1 --out runs/harness_demo/h2_run --provider replay
 
 # 隔离 Holdout 配对 A/B 评估与 SHA-256 复算校验
-harness-rsi evaluate --run-dir runs/harness_demo/gepa_run --dataset data/harness_demo/synthetic-v1 --provider replay
-harness-rsi verify --run-dir runs/harness_demo/gepa_run --dataset data/harness_demo/synthetic-v1
+harness-rsi evaluate --run-dir runs/harness_demo/h2_run --dataset data/harness_demo/synthetic-v1 --provider replay
+harness-rsi verify --run-dir runs/harness_demo/h2_run --dataset data/harness_demo/synthetic-v1
 
 # 查看组件级 unified diff
-harness-rsi diff --left runs/harness_demo/v0_harness --right runs/harness_demo/gepa_run/frozen_harness
+harness-rsi diff --left runs/harness_demo/v0_harness --right runs/harness_demo/h2_run/frozen_harness
 ```
 
 ---
@@ -257,4 +271,4 @@ ruff check harness_rsi tests/harness_rsi
 pytest tests/marketing tests/harness_rsi -v
 ```
 
-当前离线回归套件全部 34 项测试通过（覆盖 `tests/marketing/` 契约与指标评分测试，`tests/harness_rsi/` 覆盖 3C 文案创作与护栏重写、飞书长文解析与 `SpecDiff`、评论/搜索 VOC 清洗挖掘、`copywriting_evo`、Pairwise Judge、8-组件门禁、三种通用进化策略、Holdout 隔离防篡改、AAIF Skills、KV-Cache 静态前缀与 MCP/Responses API）。
+当前离线回归套件全部 38 项测试通过（覆盖 `tests/marketing/` 契约与指标评分测试，`tests/harness_rsi/` 覆盖 3C 文案解耦前缀与护栏重写、飞书长文解析防校对语泄漏与 `SpecDiff`、真实数据集评论/搜索 VOC 降噪与痛点/反噬挖掘、产品级隔离经验库、`copywriting_evo` 与 `harness2_ppc`、无偏置 Pairwise Judge、8-组件门禁、Holdout 隔离防篡改、AAIF Skills、KV-Cache 静态前缀与 MCP/Responses API）。

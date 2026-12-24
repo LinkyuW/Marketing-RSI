@@ -196,12 +196,74 @@ def build_connector(connector_type: ConnectorType) -> SnapshotConnector:
     return DemoSimulatedConnector()
 
 
+_GIVEAWAY_SPAM_MARKERS: tuple[str, ...] = (
+    "揪个",
+    "抽奖送",
+    "恭喜获奖",
+    "私信官方账号",
+    "获奖地址",
+    "关🐷",
+    "转赞评",
+)
+_GIVEAWAY_KEEP_MARKERS: tuple[str, ...] = ("避雷", "避坑", "翻车", "主板", "黑屏")
+_SECONDHAND_SPAM_MARKERS: tuple[str, ...] = ("有无闲置", "收闲置", "想卖掉", "出二手", "出闲置", "高价回收")
+_CELEB_SPAM_MARKERS: tuple[str, ...] = ("张凌赫", "凌赫", "代言人", "王一博", "迪丽热巴", "好帅", "双子塔", "新广告")
+_CELEB_KEEP_MARKERS: tuple[str, ...] = (
+    "卡",
+    "卸载",
+    "内存",
+    "dram",
+    "能量值",
+    "会员",
+    "收费",
+    "避雷",
+    "避坑",
+    "弹窗",
+    "自启",
+    "元启",
+    "幻觉",
+    "噪音",
+    "风扇",
+    "散热",
+    "续航",
+    "显卡",
+    "主板",
+    "黑屏",
+    "售后",
+    "国补",
+    "涨价",
+    "电源",
+    "配置",
+    "屏幕",
+    "oled",
+    "ips",
+)
+
+
+def _is_noise_voc_text(text: str) -> bool:
+    """Detect short spam, pure laughter, giveaway/winner spam, resellers, and endorsement-only fan posts."""
+    if len(text) < 6 or re.fullmatch(r"[哈呵啊哦嗯~！!。.\s]+", text):
+        return True
+    low = text.lower()
+    if any(m in text for m in _GIVEAWAY_SPAM_MARKERS) and not any(k in text for k in _GIVEAWAY_KEEP_MARKERS):
+        return True
+    if any(m in text for m in _SECONDHAND_SPAM_MARKERS):
+        return True
+    return bool(any(m in text for m in _CELEB_SPAM_MARKERS) and not any(k in low for k in _CELEB_KEEP_MARKERS))
+
+
 _PAIN_TOPICS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("风扇噪音与散热", ("噪音", "风扇", "啸叫", "发热", "烫")),
-    ("机型适配与老款OTA", ("老款", "适配", "ota", "支持", "机型")),
-    ("续航与实测条件", ("续航", "电池", "小时", "掉电", "150nit")),
-    ("接口与外接扩展", ("接口", "type-c", "雷电", "hdmi", "扩展")),
-    ("断网离线与隐私", ("断网", "离线", "高铁", "出差", "本地", "隐私")),
+    ("风扇噪音与散热", ("噪音", "噪声", "风扇", "啸叫", "肖叫", "散热", "发热", "发烫", "好吵", "太吵", "清灰", "硅脂", "液金", "起飞")),
+    ("涨价溢价与国补价差", ("涨价", "大冤种", "太贵", "溢价", "国补", "买不起", "价差", "降价", "原价", "多花")),
+    ("品控故障与售后保修", ("主板", "烧了", "黑屏", "裂纹", "虚焊", "蓝屏", "死机", "卡住", "开机慢", "售后", "拒保", "没货", "延保", "续保", "保修", "品控", "翻车", "漏液", "漏光")),
+    ("电源重量与便携取舍", ("适配器", "砖头", "太沉", "对腰不好", "便携充电器", "充电器", "氮化镓", "140w", "pd快充", "背不动", "便携")),
+    ("SKU选配与显卡屏幕", ("5060", "5070", "5080", "5090", "显存", "至尊版", "标准版", "单通道", "双通道", "独显", "没激活", "legion zone", "野兽模式", "oled", "烧屏", "ips", "雾面屏")),
+    ("机型适配与老款OTA", ("老款", "ota", "非元启", "元启", "适配机型", "机型适配", "能不能装", "能装吗", "安装不了")),
+    ("续航与实测条件", ("续航", "电池", "掉电", "150nit", "离电", "拔电")),
+    ("能量值额度与收费边界", ("能量值", "收费", "要钱", "额度", "token", "大会员", "省着用")),
+    ("后台占用弹窗与软件体验", ("弹窗", "自启", "dram", "内存占用", "卸载", "没法关", "幻觉", "假单号", "虚构")),
+    ("断网离线与隐私", ("断网", "离线", "本地部署", "本地算力", "本地知识库", "本地文档", "本地转写", "本地视频", "隐私", "高铁")),
+    ("接口与外接扩展", ("接口", "type-c", "雷电", "hdmi", "扩展坞")),
 )
 
 _BACKFIRE_MARKERS: tuple[str, ...] = (
@@ -214,7 +276,25 @@ _BACKFIRE_MARKERS: tuple[str, ...] = (
     "恰饭",
     "不写条件",
     "避坑",
+    "避雷",
     "退货",
+    "大冤种",
+    "翻车",
+    "拒保",
+    "不保修",
+    "主板烧",
+    "烧了",
+    "质量太差",
+    "质量也太差",
+    "虚焊",
+    "没货",
+    "后悔",
+    "买不起",
+    "割韭菜",
+    "欺骗",
+    "编造",
+    "能量值",
+    "除了贵",
 )
 
 _POSITIVE_MARKERS: tuple[str, ...] = (
@@ -241,8 +321,7 @@ def ingest_and_mine_voc(
 
     for idx, row in enumerate(raw_items):
         text = str(row.get("text") or "").strip()
-        # Filter noise / pure laughter / too short spam
-        if len(text) < 6 or re.fullmatch(r"[哈呵啊哦嗯~！!。.\s]+", text):
+        if _is_noise_voc_text(text):
             filtered_noise += 1
             continue
         ch = _text_hash(text)
@@ -268,7 +347,7 @@ def ingest_and_mine_voc(
 
     topic_counts: Counter[str] = Counter()
     topic_samples: dict[str, dict[str, Any]] = {}
-    backfire_claims: list[dict[str, Any]] = []
+    all_backfire_candidates: list[dict[str, Any]] = []
     positive_cues: list[str] = []
 
     for item in accepted:
@@ -286,7 +365,7 @@ def ingest_and_mine_voc(
                         "item_id": item.item_id,
                     }
         if any(m in low for m in _BACKFIRE_MARKERS):
-            backfire_claims.append(
+            all_backfire_candidates.append(
                 {
                     "item_id": item.item_id,
                     "channel": item.channel,
@@ -299,10 +378,23 @@ def ingest_and_mine_voc(
             if pos in item.text and pos not in positive_cues:
                 positive_cues.append(pos)
 
-    top_pain = [
-        {**topic_samples[t], "mentions": cnt}
-        for t, cnt in topic_counts.most_common(4)
-    ]
+    all_backfire_candidates.sort(key=lambda row: (-int(row["likes"]), str(row["item_id"])))
+    backfire_claims: list[dict[str, Any]] = []
+    cue_counts: Counter[str] = Counter()
+    for bf in all_backfire_candidates:
+        cue = str(bf["lesson_cue"])
+        if cue_counts[cue] >= 2:
+            continue
+        backfire_claims.append(bf)
+        cue_counts[cue] += 1
+        if len(backfire_claims) >= 8:
+            break
+
+    ranked_topics = sorted(
+        topic_counts.items(),
+        key=lambda pair: (-pair[1], -int(topic_samples[pair[0]]["likes"]), pair[0]),
+    )[:5]
+    top_pain = [{**topic_samples[t], "mentions": cnt} for t, cnt in ranked_topics]
     hooks = [
         f"回应高频关切「{p['topic']}」：{p['sample_text'][:60]}"
         for p in top_pain[:3]
@@ -322,10 +414,18 @@ def ingest_and_mine_voc(
 
 def _infer_backfire_cue(text: str) -> str:
     low = text.lower()
-    if "续航" in low or "150nit" in low or "条件" in low:
-        return "写续航数据必须同步标明150nit/本地播放实测前提，禁止省略生效条件"
-    if "老款" in low or "适配" in low or "ota" in low:
-        return "写天禧AI离线功能必须标明适配机型限制，严禁暗示全系老款支持"
-    if "大会员" in low or "活动" in low or "最强" in low:
-        return "严禁引用已过期赠品话术或绝对化夸大词，避免评论区打脸"
-    return "保持客观实测表达并补充完整适用前提，避免硬广反感"
+    if any(k in low for k in ("涨价", "大冤种", "买不起", "除了贵", "溢价", "太贵", "原价", "国补", "价差", "割韭菜", "多花")):
+        return "禁止写『闭眼冲/全网最低价』，必须绑定具体SKU并核对国补/渠道实付价与价格预期"
+    if any(k in low for k in ("主板", "烧了", "黑屏", "裂纹", "售后", "拒保", "不保修", "虚焊", "没货", "质量太差", "质量也太差", "翻车", "延保", "保修")):
+        return "禁止吹嘘『零故障/全系五年保修』，保修以常规三包及订单服务条款为准，并提醒正规验机与理性评估延保"
+    if any(k in low for k in ("适配器", "充电器", "太沉", "对腰不好", "砖头", "140w", "pd", "便携")):
+        return "坦诚写清整套含原装电源重量取舍，便携/PD快充仅限轻办公补电，重载场景须接原装电源"
+    if any(k in low for k in ("能量值", "大会员", "活动", "免费送", "收费", "要钱", "编造", "假单号", "欺骗")):
+        return "严禁笼统宣称『完全免费/无门槛福利』或未核实赠品，须区分本地能力与云端额度并提示核对官方页面"
+    if any(k in low for k in ("噪音", "噪声", "风扇", "啸叫", "肖叫", "散热", "发热", "发烫", "好吵", "太吵", "清灰")):
+        return "高负载风扇声与散热体感须如实说明，建议补充模式切换（安静/均衡/超能）与定期清灰提示"
+    if any(k in low for k in ("续航", "150nit", "掉电", "电池", "不写条件")):
+        return "写续航数据必须同步标明测试亮度与场景前提，禁止省略生效条件"
+    if any(k in low for k in ("老款", "适配", "ota", "非元启", "元启", "最强")):
+        return "写功能兼容性必须标明适配机型门槛与限制，严禁暗示全系通用或使用绝对化夸大词"
+    return "保持客观实测表达并补充完整适用前提与取舍，避免硬广反感"

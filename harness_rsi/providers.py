@@ -309,12 +309,10 @@ class ReplayProvider:
         harness = context["harness"]
         candidate_index = int(context.get("candidate_index", 0))
         inspected = list(context.get("inspected_traces", []))
-        failure_codes = set(context.get("failure_codes", []))
         branch_focus = context.get("branch_focus", "joint")
         base_skill = copy.deepcopy(harness.sop_skill)
         base_guardrails = copy.deepcopy(harness.guardrails)
         base_guidance = copy.deepcopy(harness.tool_guidance)
-        base_context = copy.deepcopy(harness.context_policy)
 
         if candidate_index == 2:
             bad_skill = copy.deepcopy(base_skill)
@@ -323,13 +321,6 @@ class ReplayProvider:
                 rationale="Intentionally invalid candidate referencing a forbidden case ID to test Step 0 boundary guard.",
                 inspected_traces=inspected,
                 sop_skill=bad_skill,
-            )
-            return self._reply(messages, patch.model_dump(mode="json"))
-
-        if candidate_index == 1 and role == "meta_proposer":
-            patch = HarnessPatch(
-                rationale="No-op exploration branch keeping current configuration.",
-                inspected_traces=inspected,
             )
             return self._reply(messages, patch.model_dump(mode="json"))
 
@@ -344,35 +335,6 @@ class ReplayProvider:
         base_guardrails["enforce_unknown_bucket_separation"] = True
         base_guardrails["enforce_evidence_grounding"] = True
         base_guardrails["enforce_coverage_honesty"] = True
-
-        if role == "gepa_reflector":
-            base_context["max_observation_chars"] = min(int(base_context.get("max_observation_chars", 8000)), 2400)
-            base_context["experience_top_k"] = 2
-            compact_prompt = (
-                "You are a marketing VOC analyst. Reply with one valid JSON action matching the schema. "
-                "Use count_posts(dedupe='canonical'), find_evidence, or read_claims. Never invent counts or IDs. "
-                "Preserve exact denominator on trend tasks, keep unknown_count separate on version tasks, "
-                "preserve JSON object types on claim tasks, and report insufficient_data when coverage is incomplete."
-            )
-            patch = HarnessPatch(
-                rationale=(
-                    "GEPA reflective Pareto optimization: enforce denominator & version separation in SOP+guardrails "
-                    "while compacting system prompt and observation window to reduce token overhead."
-                ),
-                inspected_traces=inspected,
-                manifesto=DecisionManifesto(
-                    failure_evidence=inspected[:4],
-                    root_cause="Denominator drift (wrong_count) and unknown version folding (wrong_bucket) plus bloated context observations.",
-                    target_components=["solver_prompt", "sop_skill", "guardrails", "context_policy"],
-                    expected_fixes=["wrong_count", "wrong_bucket", "token_overhead"],
-                    at_risk_regressions=["insufficient_data_over_truncation"],
-                ),
-                solver_prompt=compact_prompt,
-                sop_skill=base_skill,
-                guardrails=base_guardrails,
-                context_policy=base_context,
-            )
-            return self._reply(messages, patch.model_dump(mode="json"))
 
         if role == "harness2_proposer":
             if branch_focus == "general":
@@ -452,34 +414,7 @@ class ReplayProvider:
             )
             return self._reply(messages, patch.model_dump(mode="json"))
 
-        # Default: meta_proposer
-        if "wrong_count" in failure_codes or not failure_codes:
-            base_guidance["count_posts"]["rules"] = list(
-                dict.fromkeys(
-                    [
-                        *base_guidance["count_posts"]["rules"],
-                        "Copy total_posts directly from canonical count_posts.",
-                    ]
-                )
-            )
-        patch = HarnessPatch(
-            rationale=(
-                "Meta-Harness trace diagnosis: resolved denominator drift (wrong_count) and version bucket merge "
-                "(wrong_bucket) by updating SOP checks, tool guidance, and deterministic runtime guardrails."
-            ),
-            inspected_traces=inspected,
-            manifesto=DecisionManifesto(
-                failure_evidence=inspected[:4],
-                root_cause="Trace inspection isolated wrong_count denominator drift and wrong_bucket unknown merging.",
-                target_components=["sop_skill", "guardrails", "tool_guidance"],
-                expected_fixes=sorted(failure_codes) or ["wrong_count", "wrong_bucket"],
-                at_risk_regressions=["guardrail_retry_latency"],
-            ),
-            sop_skill=base_skill,
-            guardrails=base_guardrails,
-            tool_guidance=base_guidance,
-        )
-        return self._reply(messages, patch.model_dump(mode="json"))
+        raise ProviderError(f"unsupported replay proposer role: {role}")
 
     def complete(
         self,
@@ -492,7 +427,7 @@ class ReplayProvider:
             return self._solve_turn(messages, context)
         if role == "chat":
             return self._chat_turn(messages)
-        if role in {"meta_proposer", "gepa_reflector", "harness2_proposer", "harness2_composer"}:
+        if role in {"harness2_proposer", "harness2_composer"}:
             return self._propose_turn(role, messages, context)
         raise ProviderError(f"unsupported replay role: {role}")
 

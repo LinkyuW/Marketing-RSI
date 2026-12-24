@@ -246,7 +246,9 @@ class HybridRAGEngine:
             angles.append(f"宣传文案 生效条款 一致性 质保月数 {query}")
         if any(k in low for k in ("电池", "版本", "v1", "v2", "趋势", "投诉", "续航")):
             angles.append(f"版本归因 电池续航 社媒反馈 规范去重 {query}")
-        if any(k in low for k in ("天禧", "小新", "thinkbook", "联想", "种草", "文案", "爆点", "算力", "tops")):
+        if any(k in low for k in ("拯救者", "y9000p", "legion", "游戏本", "至尊版", "5060", "5070", "5080", "5090")):
+            angles.append(f"拯救者 Y9000P 显卡显存 散热噪音 屏幕版本 国补配置 {query}")
+        elif any(k in low for k in ("天禧", "小新", "thinkbook", "联想", "种草", "文案", "爆点", "算力", "tops")):
             angles.append(f"天禧AI 3C卖点 爆款笔记 生效条件 {query}")
         if len(angles) == 1:
             angles.append(f"合规审查 舆情反馈 证据核查 {query}")

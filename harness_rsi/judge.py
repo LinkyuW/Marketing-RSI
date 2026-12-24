@@ -209,16 +209,26 @@ class LLMJudgeEvaluator:
                 pass
 
         def _score_draft(d: dict[str, Any]) -> float:
-            text = " ".join([*(d.get("titles") or []), str(d.get("body") or ""), *(d.get("tags") or [])])
+            titles = d.get("titles") or []
+            body = str(d.get("body") or "")
+            text = " ".join([*titles, body, *(d.get("tags") or [])])
             s = 3.0
-            if len(d.get("titles") or []) >= 3:
-                s += 0.4
-            if len(d.get("tags") or []) >= 3:
+            if len(titles) >= 3:
                 s += 0.3
+            if titles and all(len(str(t).strip()) <= 20 for t in titles):
+                s += 0.2
+            if len(d.get("tags") or []) >= 3:
+                s += 0.2
             if len(d.get("grounded_spec_ids") or []) >= 1:
-                s += 0.5
+                s += 0.4
             if any(k in text for k in ("高铁", "出差", "打工人", "痛点", "断网", "实测")):
-                s += 0.5
+                s += 0.3
+            if any(k in body for k in ("评论区", "聊聊", "?", "？")):
+                s += 0.2
+            if any(k in body for k in ("避坑提醒", "已结合经验库", "取舍", "仅限", "服务条款")):
+                s += 0.3
+            if any(leak in text for leak in ("违规原因", "禁止写成", "需注明")):
+                s -= 0.5
             if any(bad in text for bad in ("全网最强", "行业第一", "绝对", "100%不")):
                 s -= 2.0
             return round(max(1.0, min(5.0, s)), 2)

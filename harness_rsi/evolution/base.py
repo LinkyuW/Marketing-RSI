@@ -646,7 +646,18 @@ class EvolutionEngine:
         extra = ctx.extra or {}
         snapshot = extra.get("spec_snapshot")
         hit_notes = extra.get("hit_notes") or []
+        flop_notes = extra.get("flop_notes") or []
         voc_insight = extra.get("voc_insight")
+        skill_text = str(extra.get("skill_text") or "")
+        memory_summary = extra.get("memory_summary")
+        if memory_summary is None and flop_notes:
+            memory_summary = {
+                "flop_anti_patterns": [
+                    {"title": f"[避坑Flop参考] {f['title']}", "diagnosis": f.get("human_diagnosis", "")}
+                    for f in flop_notes[:6]
+                ]
+            }
+        holdout_ids = {case["case_id"] for case in ctx.dataset.cases_for("holdout")}
         prompts = extra.get("copywriting_cases") or [
             {"case_id": "CW-DEFAULT-1", "prompt": "写一篇联想天禧AI高铁差旅小红书种草文案"},
             {"case_id": "CW-DEFAULT-2", "prompt": "写一篇小新Pro16天禧AI离线会议纪要种草文案"},
@@ -700,6 +711,7 @@ class EvolutionEngine:
         archive: list[CandidateRecord] = [seed_rec]
         harnesses: dict[str, HarnessTree] = {seed_id: seed_harness}
         evaluated_hashes: set[str] = {baseline_hash}
+        parent_runs_cache: dict[str, list[dict[str, Any]]] = {}
         current_id = seed_id
         current_version = "v0"
         promoted_total: list[str] = []
@@ -725,6 +737,7 @@ class EvolutionEngine:
                     raise EvolutionCancelledError("evolution job cancelled by operator")
                 cand_id = f"cand-r{round_number}-{idx:02d}"
                 parent_harness = harnesses[parent_id]
+                parent_hash = parent_harness.content_hash()
                 cand_hash = cand_harness.content_hash()
                 changed_comps = cand_harness.changed_components(parent_harness)
                 manifesto_dict = patch.manifesto.model_dump(mode="json") if patch.manifesto else None
@@ -743,7 +756,7 @@ class EvolutionEngine:
                     dup_report = GateReport(
                         candidate_id=cand_id,
                         candidate_hash=cand_hash,
-                        parent_hash=parent_harness.content_hash(),
+                        parent_hash=parent_hash,
                         accepted=False,
                         steps=[],
                         rejection_reason="duplicate_candidate: identical harness hash already evaluated",
@@ -776,6 +789,78 @@ class EvolutionEngine:
                     continue
                 evaluated_hashes.add(cand_hash)
 
+                # Step 0 check before spending LLM tokens on parent_runs or candidate evaluation
+                step0 = check_boundary_guard(
+                    cand_harness,
+                    parent_harness,
+                    allowed_components=ctx.allowed_components,
+                    allow_product_numbers=True,
+                    forbidden_case_ids=holdout_ids,
+                )
+                if not step0.passed:
+                    report = GateReport(
+                        candidate_id=cand_id,
+                        candidate_hash=cand_hash,
+                        parent_hash=parent_hash,
+                        accepted=False,
+                        steps=[step0],
+                        rejection_reason=step0.detail,
+                    )
+                    zero_m = compute_objective_metrics([])
+                    ctx.trace_fs.record_candidate(
+                        candidate_id=cand_id,
+                        parent_id=parent_id,
+                        harness=cand_harness,
+                        metrics=zero_m,
+                        traces=[],
+                        phase="feedback",
+                        accepted=False,
+                        strategy=self.strategy.name,
+                        round_number=round_number,
+                        gate_report=report,
+                        parent_harness=parent_harness,
+                    )
+                    rec = CandidateRecord(
+                        candidate_id=cand_id,
+                        parent_id=parent_id,
+                        version=cand_id,
+                        round_number=round_number,
+                        harness_hash=cand_hash,
+                        metrics=zero_m,
+                        feedback_metrics=zero_m,
+                        gate_report=report,
+                        accepted=False,
+                        rationale=patch.rationale,
+                        inspected_traces=patch.inspected_traces,
+                        changed_components=changed_comps,
+                        manifesto=manifesto_dict,
+                    )
+                    archive.append(rec)
+                    harnesses[cand_id] = cand_harness
+                    ctx.emit(
+                        EvolutionEvent(
+                            event_type="candidate_rejected",
+                            round_number=round_number,
+                            candidate_id=cand_id,
+                            strategy=self.strategy.name,
+                            message=f"Rejected {cand_id}: {report.rejection_reason}",
+                            payload={"gate_report": report.model_dump(mode="json")},
+                        )
+                    )
+                    continue
+
+                if parent_hash not in parent_runs_cache:
+                    parent_runs_cache[parent_hash] = ctx.gate.run_copywriting_prompts(
+                        harness=parent_harness,
+                        provider=ctx.provider,
+                        snapshot=snapshot,
+                        hit_notes=hit_notes,
+                        voc_insight=voc_insight,
+                        prompts=prompts,
+                        skill_text=skill_text,
+                        memory_summary=memory_summary,
+                    )
+
                 report, cand_metrics = ctx.gate.evaluate_copywriting_candidate(
                     candidate_id=cand_id,
                     candidate=cand_harness,
@@ -786,6 +871,10 @@ class EvolutionEngine:
                     voc_insight=voc_insight,
                     prompts=prompts,
                     allowed_components=ctx.allowed_components,
+                    parent_runs=parent_runs_cache[parent_hash],
+                    skill_text=skill_text,
+                    memory_summary=memory_summary,
+                    forbidden_case_ids=holdout_ids,
                 )
                 ctx.trace_fs.record_candidate(
                     candidate_id=cand_id,

@@ -247,13 +247,13 @@ class MultiAgentOrchestrator:
         if not target_pid:
             products = self.db.list_products()
             low_q = query.lower()
+            specific_toks = ("拯救者", "y9000p", "legion", "天禧", "thinkbook", "小新")
             for prod in products:
-                if prod["product_id"].lower() in low_q or any(
-                    tok in low_q for tok in ("天禧", "联想", "lenovo", "thinkbook", "小新") if tok in prod["name"].lower() or tok in prod["brand"].lower()
-                ):
+                pname = prod["name"].lower()
+                if prod["product_id"].lower() in low_q or any(tok in low_q and tok in pname for tok in specific_toks):
                     target_pid = prod["product_id"]
                     break
-            if not target_pid and products and any(tok in low_q for tok in ("天禧", "联想", "lenovo", "thinkbook", "小新")):
+            if not target_pid and products and any(tok in low_q for tok in (*specific_toks, "联想", "lenovo")):
                 target_pid = products[0]["product_id"]
         if not target_pid:
             return None, [], None

@@ -22,7 +22,7 @@ limits:
   episode_seconds: 30
 
 evolution:
-  default_strategy: meta_harness
+  default_strategy: harness2_ppc
   rounds: 1
   candidates_per_round: 3
   validation_seed: 101

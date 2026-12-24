@@ -77,9 +77,9 @@ def test_backend_gateway_evolution_sse_mining_and_circuit_breaker(tmp_path: Path
         assert mined.json()["suite_size"] >= 1
 
         # 4. Async Evolution Job + Idempotency-Key + SSE Stream + Holdout Eval + Registry Diff & Promote
-        job_req = {"strategy": "gepa_pareto", "rounds": 1, "candidates_per_round": 3}
-        j1 = client.post("/api/v1/evolution/jobs", json=job_req, headers={"Idempotency-Key": "idem-gepa-001"})
-        j2 = client.post("/api/v1/evolution/jobs", json=job_req, headers={"Idempotency-Key": "idem-gepa-001"})
+        job_req = {"strategy": "harness2_ppc", "rounds": 1, "candidates_per_round": 3}
+        j1 = client.post("/api/v1/evolution/jobs", json=job_req, headers={"Idempotency-Key": "idem-h2-001"})
+        j2 = client.post("/api/v1/evolution/jobs", json=job_req, headers={"Idempotency-Key": "idem-h2-001"})
         assert j1.status_code == 202
         assert j2.status_code == 200
         assert j1.json()["job_id"] == j2.json()["job_id"]

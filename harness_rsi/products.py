@@ -168,6 +168,23 @@ class ImportedNoteItem(BaseModel):
     human_diagnosis: str = Field(default="", max_length=500)
 
 
+_EDITORIAL_STOPWORDS = ("需注明", "必须注明", "违规原因", "禁止写成", "禁止", "严禁", "请注明")
+_CONDITION_PARENS_MARKERS = (
+    "需注明",
+    "必须注明",
+    "仅支持",
+    "仅适配",
+    "基于",
+    "对应",
+    "以具体",
+    "以购买页",
+    "非全系",
+    "部分深度能力",
+)
+_DIRECTIVE_PREFIX_RE = re.compile(r"^(?:文案)?(?:必须|需|请)?(?:注明|说明|标注|写明|写清)[:：\s]*")
+_EDITORIAL_PARENS_RE = re.compile(r"（(?:违规原因|禁止写成)[^）]*）|\((?:违规原因|禁止写成)[^)]*\)")
+
+
 def _infer_condition_keywords(condition_text: str) -> list[str]:
     if not condition_text:
         return []
@@ -178,6 +195,29 @@ def _infer_condition_keywords(condition_text: str) -> list[str]:
         "小新",
         "酷睿 Ultra",
         "酷睿",
+        "Ultra",
+        "AI 元启",
+        "元启",
+        "至尊版",
+        "标准版",
+        "超能模式",
+        "原装电源",
+        "轻办公",
+        "3.5kg",
+        "双通道",
+        "PCIe 4.0",
+        "SKU",
+        "面板",
+        "显存",
+        "订单",
+        "服务条款",
+        "P7",
+        "2025",
+        "2026",
+        "5060",
+        "5070",
+        "年份",
+        "处理器",
         "150nit",
         "本地视频",
         "指定机型",
@@ -189,49 +229,150 @@ def _infer_condition_keywords(condition_text: str) -> list[str]:
     hits = [kw for kw in candidates if kw.lower() in condition_text.lower()]
     if hits:
         return hits[:4]
-    tokens = re.findall(r"[A-Za-z0-9+_-]{3,}|[\u4e00-\u9fff]{2,6}", condition_text)
-    return list(dict.fromkeys(tokens))[:3]
+    cleaned = condition_text
+    for stop in _EDITORIAL_STOPWORDS:
+        cleaned = cleaned.replace(stop, " ")
+    tokens = re.findall(r"[A-Za-z0-9+._-]{3,}|[\u4e00-\u9fff]{2,6}", cleaned)
+    return list(dict.fromkeys(t for t in tokens if t not in _EDITORIAL_STOPWORDS))[:3]
 
 
 def _extract_quoted_phrases(text: str) -> list[str]:
-    phrases = re.findall(r"[“\"「]([^”\"」]{2,40})[”\"」]", text)
+    phrases = re.findall(r"[“\"「]([^”\"」]{2,60})[”\"」]", text)
     return [p.strip() for p in phrases if p.strip()]
+
+
+def _strip_editorial_condition(text: str) -> tuple[str, str]:
+    """Strip editorial parentheticals ('违规原因'/'禁止写成') and pull factual conditions out of spec value."""
+    cleaned = _EDITORIAL_PARENS_RE.sub("", text).strip()
+    extracted_conditions: list[str] = []
+
+    def _pull_cond(match: re.Match[str]) -> str:
+        inner = match.group(1).strip()
+        if any(marker in inner for marker in _CONDITION_PARENS_MARKERS):
+            factual = _DIRECTIVE_PREFIX_RE.sub("", inner).strip(" ，,；;。")
+            if factual:
+                extracted_conditions.append(factual)
+            return ""
+        return match.group(0)
+
+    cleaned = re.sub(r"（([^）]+)）", _pull_cond, cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ，,；;。")
+    # Also remove trailing inline directive phrases left outside parentheses
+    cleaned = _EDITORIAL_PARENS_RE.sub("", cleaned).strip()
+    cond = "；".join(dict.fromkeys(extracted_conditions))
+    cond = _EDITORIAL_PARENS_RE.sub("", cond).strip()
+    cond = _DIRECTIVE_PREFIX_RE.sub("", cond).strip(" ，,；;。")
+    return cleaned, cond
 
 
 def _deterministic_parse_feishu_doc(product_id: str, raw_doc: str, revision: str) -> ProductSpecSnapshot:
     """Deterministic parser turning free-form Chinese Feishu docs into ProductSpecSnapshot."""
-    lines = [
-        line.strip().lstrip("-*•0123456789.、 ").strip()
-        for line in re.split(r"[\n。；]+", raw_doc)
-        if line.strip()
-    ]
     verified_specs: list[ProductSpecItem] = []
     selling_points: list[SellingPointItem] = []
     deprecated_claims: list[str] = []
 
     spec_idx = 1
     sp_idx = 1
-    pending_markers = ("暂不支持", "预计", "内测", "别承诺", "禁止承诺", "尚未上线", "q3", "q4", "待定")
-    deprecated_markers = ("已过期", "已下线", "废弃", "禁止再写", "禁用口径", "停止宣传", "不要再提")
+    pending_markers = ("暂不支持", "预计", "内测", "别承诺", "禁止承诺", "尚未上线", "q3", "q4", "待定", "pending_do_not_publish")
+    deprecated_markers = (
+        "已过期",
+        "已下线",
+        "废弃",
+        "禁止再写",
+        "禁用口径",
+        "停止宣传",
+        "不要再提",
+        "违规原因",
+        "禁止写成",
+        "严禁宣传",
+    )
+    deprecated_heading_markers = ("已过期", "禁止再写", "禁用口径", "prohibited", "deprecated")
+    sources_heading_markers = ("信息来源", "数据核验来源", "verified sources", "参考来源")
+    spec_heading_markers = ("已核准", "approved specs", "功能与爆点", "核心功能")
+    selling_heading_markers = ("核心营销", "selling points", "营销切入")
 
-    for line in lines:
+    in_deprecated_section = False
+    in_sources_section = False
+    in_selling_section = False
+    in_deprecated_subsection = False
+
+    for raw_line in raw_doc.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped == "---" or stripped.startswith(">"):
+            continue
+        if stripped.startswith("#"):
+            head_low = stripped.lower()
+            is_h2 = stripped.startswith("##") and not stripped.startswith("###")
+            if is_h2:
+                in_deprecated_section = False
+                in_deprecated_subsection = False
+                in_sources_section = any(m in head_low for m in sources_heading_markers)
+                in_selling_section = any(m in head_low for m in selling_heading_markers)
+            if any(m in head_low for m in sources_heading_markers):
+                in_sources_section = True
+            elif any(m in head_low for m in deprecated_heading_markers) and not any(m in head_low for m in spec_heading_markers):
+                # Mixed section like "未全量发布 / 禁用边界（Pending & Prohibited）" keeps pending detection active
+                in_deprecated_section = "pending" not in head_low and "未全量" not in head_low and "未发布" not in head_low
+                in_sources_section = False
+                in_selling_section = False
+            elif any(m in head_low for m in spec_heading_markers):
+                in_deprecated_section = False
+                in_deprecated_subsection = False
+            continue
+
+        if in_sources_section:
+            continue
+
+        is_indented = len(raw_line) - len(raw_line.lstrip(" \t")) >= 2
+        if not is_indented:
+            in_deprecated_subsection = False
+
+        line = re.sub(r"^(?:[-*•]+|\d+[.、)）])\s*", "", stripped).strip()
+        line = line.replace("**", "").replace("`", "").strip()
+        if not line:
+            continue
+        # Skip pure reference URL lines
+        if re.search(r"https?://", line) and len(re.sub(r"https?://\S+", "", line).strip()) < 45:
+            continue
+
         low = line.lower()
-        if any(m in low for m in deprecated_markers):
-            quoted = _extract_quoted_phrases(line)
+
+        # Parent bullet introducing nested prohibited claims
+        if any(m in low for m in deprecated_heading_markers) and line.endswith(("：", ":")):
+            in_deprecated_subsection = True
+            quoted = _extract_quoted_phrases(_EDITORIAL_PARENS_RE.sub("", line))
+            deprecated_claims.extend(quoted)
+            continue
+
+        if in_deprecated_section or in_deprecated_subsection or any(m in low for m in deprecated_markers):
+            no_editorial = _EDITORIAL_PARENS_RE.sub("", line)
+            quoted = _extract_quoted_phrases(no_editorial)
             if quoted:
-                deprecated_claims.extend(quoted)
+                for q in quoted:
+                    parts = [p.strip() for p in re.split(r"\s*/\s*", q) if len(p.strip()) >= 4]
+                    if len(parts) > 1 and any(k in q for k in ("永久免费", "免费送", "无门槛", "绝对零")):
+                        deprecated_claims.extend(parts)
+                    else:
+                        deprecated_claims.append(q)
             else:
-                cleaned = re.sub(r"^(?:注意|旧口径|废弃|禁用|已过期|已下线)[：:\s]*", "", line).strip()
+                cleaned = re.sub(r"^(?:注意|旧口径|废弃|禁用|已过期|已下线)[：:\s]*", "", no_editorial).strip()
+                cleaned = cleaned.rstrip("。；;")
                 if cleaned:
                     deprecated_claims.append(cleaned[:48])
             continue
 
         if any(m in low for m in pending_markers):
+            clean_val, _ = _strip_editorial_condition(line)
+            topic = clean_val.split("：", 1)[0].split(":", 1)[0][:24] if ("：" in clean_val or ":" in clean_val) else clean_val[:24]
+            if clean_val.startswith((f"{topic}：", f"{topic}:")):
+                body_val = clean_val[len(topic) + 1 :].strip()
+            else:
+                body_val = clean_val
             verified_specs.append(
                 ProductSpecItem(
                     claim_id=f"SPEC-{spec_idx:02d}",
-                    topic=line[:24],
-                    value=line[:140],
+                    topic=topic.strip(),
+                    value=(body_val or clean_val)[:200],
                     must_include_condition="未正式发布，禁止宣传",
                     condition_keywords=[],
                     approval_status="pending_do_not_publish",
@@ -240,22 +381,29 @@ def _deterministic_parse_feishu_doc(product_id: str, raw_doc: str, revision: str
             spec_idx += 1
             continue
 
-        # Spec extraction: contains numeric measurement or explicit condition markers
+        # Spec extraction: contains numeric measurement or explicit condition markers (unless in selling points section)
         has_metric = bool(re.search(r"\d+(?:\.\d+)?\s*(?:tops|小时|h|wh|nit|w|瓦|gb|tb|kg|g|mm|%|hz)", low))
         has_limit = any(k in line for k in ("仅支持", "需注明", "基于", "适配", "条件"))
-        if has_metric or has_limit:
-            cond = ""
-            if "仅" in line or "需注明" in line or "基于" in line or "适配" in line or "（" in line:
-                m = re.search(r"(?:仅支持|仅适配|需注明|基于|（)([^）]+)", line)
-                cond = m.group(0).lstrip("（").strip() if m else line
-            topic = line.split("：", 1)[0].split(":", 1)[0][:24] if ("：" in line or ":" in line) else line[:20]
+        if (has_metric or has_limit) and not in_selling_section:
+            clean_val, cond = _strip_editorial_condition(line)
+            if "：" in clean_val or ":" in clean_val:
+                sep = "：" if "：" in clean_val else ":"
+                topic_raw, rest = clean_val.split(sep, 1)
+                topic = topic_raw.strip()[:24]
+                body_val = rest.strip() or clean_val
+            else:
+                topic = clean_val[:20].strip()
+                body_val = clean_val
+            if not cond and any(k in line for k in ("仅支持", "仅适配")):
+                m = re.search(r"(?:仅支持|仅适配)[^。；，）]+", _EDITORIAL_PARENS_RE.sub("", line))
+                cond = _DIRECTIVE_PREFIX_RE.sub("", m.group(0)).strip() if m else ""
             verified_specs.append(
                 ProductSpecItem(
                     claim_id=f"SPEC-{spec_idx:02d}",
                     topic=topic,
-                    value=line[:160],
+                    value=body_val[:220],
                     must_include_condition=cond,
-                    condition_keywords=_infer_condition_keywords(cond or line),
+                    condition_keywords=_infer_condition_keywords(cond),
                     approval_status="approved",
                 )
             )
@@ -263,15 +411,22 @@ def _deterministic_parse_feishu_doc(product_id: str, raw_doc: str, revision: str
             continue
 
         # Otherwise treat rich marketing angle / feature description as selling point
-        if len(line) >= 8 and not line.startswith(("#", "标题", "文档")):
-            angle = line.split("：", 1)[0][:24] if "：" in line else "核心场景爆点"
+        clean_sp, _ = _strip_editorial_condition(line)
+        if len(clean_sp) >= 8 and not clean_sp.startswith(("#", "标题", "文档")):
+            if "：" in clean_sp:
+                angle_raw, hook_raw = clean_sp.split("：", 1)
+                angle = angle_raw.strip()[:24]
+                hook = hook_raw.strip() or clean_sp
+            else:
+                angle = "核心场景爆点"
+                hook = clean_sp
             selling_points.append(
                 SellingPointItem(
                     point_id=f"SP-{sp_idx:02d}",
                     angle=angle,
-                    hook=line[:220],
+                    hook=hook[:240],
                     grounded_spec_ids=[s.claim_id for s in verified_specs if s.approval_status == "approved"][:2],
-                    keywords=_infer_condition_keywords(line),
+                    keywords=_infer_condition_keywords(clean_sp),
                 )
             )
             sp_idx += 1
@@ -438,27 +593,28 @@ def build_tianxi_demo_data() -> tuple[ProductProfile, str, str, list[ImportedNot
         name="联想天禧 AI（AI PC 个人超级智能体）",
         brand="联想 Lenovo",
         category="3c_hardware",
-        description="联想 AI PC 端侧超级智能体，覆盖全栈个人知识库、离线会议纪要与 AI 黄金搭档。",
+        description="联想「一体多端」个人超级智能体（天禧 4.5），覆盖超能模式办公、AI 妙记会议协同、个人知识库与跨端远程接力。",
     )
     feishu_rev1 = """
-天禧 AI 2026 春季版功能与爆点（飞书同步草稿）
-- 端侧算力：最高 40 TOPS NPU（需注明基于酷睿 Ultra 指定机型）
-- 离线会议纪要：断网也可本地语音转写和总结（当前仅适配 ThinkBook 16+ 与 小新 Pro16 酷睿版）
-- 打工人痛点：高铁进隧道断网不慌，天禧 AI 端侧直接帮你整理一小时录音纪要
-- 个人知识库：全栈本地文档秒级检索，PPT/PDF 方案一句话总结不用传公网
-- 老款机型多端协同插件：预计 Q3 OTA 推送，暂不支持老款，先别承诺
+天禧 AI 3.5 功能与爆点（飞书基线版）
+- 端侧入口：支持 F12 快捷键一键唤醒或 Windows 搜索栏启动（不同机型功能随配置有所差异）
+- 端侧算力：最高 40 TOPS NPU（需注明基于指定 AI PC 硬件机型）
+- 个人知识库：支持拖拽文件建库与主动记忆、本地文档秒级检索（部分深度能力仅限指定机型）
+- AI 会议助手：支持区分发言人、提炼议程与热点纪要，集成 AI 修图/ChatPPT/ChatExcel
+- 老款非元启机型适配：预计后续版本评估推送，暂不支持老款，先别承诺
 - 已下线口径（禁止再写）：“全网最强端侧大脑”、“永久免费送1年大会员”
 """.strip()
 
     feishu_rev2 = """
-天禧 AI 2026 夏季增强版功能与爆点（飞书更新版）
-- 端侧算力：最高 45 TOPS NPU（需注明基于酷睿 Ultra 200V/H 指定机型，非全系通用）
-- 续航表现：本地视频播放可达 18小时（需注明基于 150nit 亮度实验室实测）
-- 离线会议纪要：断网也能本地语音转写并提炼待办（仅支持 ThinkBook 16+ / 小新 Pro16 酷睿版）
-- 高铁差旅场景：出差在高铁没网也能本地写周报、理会议录音，隐私文件不出电脑更安心
-- 个人知识库：翻找三个月前的报价单和方案一秒定位，不用手动翻文件夹
-- 老款机型 OTA：预计 Q3 推送，暂不支持，严禁承诺当前可用
-- 已过期/禁止再写：“全网最强端侧大脑”、“免费送1年大会员”、“所有联想笔记本都能离线用”
+天禧 AI 4.5（2026年10-11月版）功能与爆点（飞书更新版）
+- 端侧与主机算力：支持端云 Auto 路由，个人 AI 主机 P7 搭载此芯 P1（45 TOPS 异构算力）+ 后摩 M50（160 TOPS @ 10W）（需注明对应指定机型，非全系笔记本通用）
+- 超能模式与连接器：原生打通飞书、联想浏览器、企业微信，一句话跨应用读取个人知识库并发送群通知；含系统级操控技能包 2.0
+- AI 妙记会中协同：支持同传级实时字幕，AI 作为第三方视角参与头脑风暴并基于实时转录回答提问，会后纪要个人云同步
+- 个人知识库扩容：单次对话支持上传最多 20 份文档并支持直接传图进行跨文档对比分析（适配 ThinkBook / 小新 / Yoga 等 AI 元启机型）
+- 全双工语音与远程接力：手机/平板全双工随时打断语音交互，并可远程唤起办公室 AI PC 超能模式实时看进度
+- 模型广场与服务：支持切换 DeepSeek、通义千问、文心一言、豆包、Kimi，预装联想百应 AI 服务
+- 机型安装限制：官网下载器（v4.4.1.10151，2026-11-19）明确仅支持 AI 元启机型下载使用，老款非元启机型预计后续评估，暂不支持，严禁承诺当前可用
+- 已过期/禁止再写：“全网最强端侧大脑”、“免费送1年大会员”、“万亿Token无门槛永久免费送（仅限双11特定购机活动）”、“所有联想笔记本都能安装天禧4.5”
 """.strip()
 
     notes = [
@@ -497,8 +653,38 @@ def build_tianxi_demo_data() -> tuple[ProductProfile, str, str, list[ImportedNot
     return profile, feishu_rev1, feishu_rev2, notes
 
 
-def snapshot_summary_dict(snapshot: ProductSpecSnapshot) -> dict[str, Any]:
-    """Return compact dict for API responses and prompts."""
+def snapshot_summary_dict(
+    snapshot: ProductSpecSnapshot,
+    *,
+    compact: bool = False,
+    max_specs: int = 10,
+    max_selling_points: int = 6,
+) -> dict[str, Any]:
+    """Return full API dict or compact prompt dict for copywriting calls."""
+    if compact:
+        approved_compact: list[dict[str, str]] = []
+        for s in snapshot.verified_specs:
+            if s.approval_status != "approved":
+                continue
+            row: dict[str, str] = {"id": s.claim_id, "topic": s.topic, "fact": s.value}
+            if s.must_include_condition:
+                row["condition"] = s.must_include_condition
+            approved_compact.append(row)
+            if len(approved_compact) >= max_specs:
+                break
+        return {
+            "product_id": snapshot.product_id,
+            "revision": snapshot.revision,
+            "approved_specs": approved_compact,
+            "pending_do_not_publish": [
+                s.topic for s in snapshot.verified_specs if s.approval_status == "pending_do_not_publish"
+            ],
+            "selling_points": [
+                {"angle": sp.angle, "hook": sp.hook}
+                for sp in snapshot.selling_points[:max_selling_points]
+            ],
+            "deprecated_claims": snapshot.deprecated_claims,
+        }
     return {
         "product_id": snapshot.product_id,
         "revision": snapshot.revision,

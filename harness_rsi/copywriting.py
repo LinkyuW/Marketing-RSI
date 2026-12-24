@@ -6,11 +6,18 @@ import json
 import re
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from harness_rsi.models import GuardrailIntervention, HarnessTree
+from harness_rsi.models import ExperienceEntry, GuardrailIntervention, HarnessTree
 from harness_rsi.products import ProductSpecSnapshot, snapshot_summary_dict
 from harness_rsi.providers import LLMProvider
+
+_DEFAULT_ANALYTICS_SOP_NOTES: frozenset[str] = frozenset(
+    {
+        "Use the case time window and product scope.",
+        "Cite the records supporting each finding.",
+    }
+)
 
 FORBIDDEN_3C_HYPERBOLE: tuple[str, ...] = (
     "全网最强",
@@ -31,7 +38,15 @@ FORBIDDEN_3C_HYPERBOLE: tuple[str, ...] = (
 COPYWRITING_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "titles": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 5},
+        "titles": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "description": "Xiaohongshu title, strictly <= 18 chars (hard max 20 chars including punctuation)",
+            },
+            "minItems": 3,
+            "maxItems": 5,
+        },
         "cover_text": {"type": "string"},
         "body": {"type": "string"},
         "tags": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 8},
@@ -41,6 +56,11 @@ COPYWRITING_SCHEMA: dict[str, Any] = {
     "required": ["titles", "cover_text", "body", "tags", "persona", "grounded_spec_ids"],
     "additionalProperties": False,
 }
+
+_SAFE_ORDINAL_DIYI_RE = re.compile(
+    r"第一(?:次|步|条|点|眼|时间|感觉|视角|人称|批|天|晚|周|年|代|件事|反应|印象|版|台|款|套|关|轮|篇|稿)"
+)
+_INTERNAL_META_LEAKS: tuple[str, ...] = ("违规原因", "禁止写成", "需注明")
 
 
 class CopywritingDraft(BaseModel):
@@ -67,19 +87,52 @@ class CopywritingComplianceReport(BaseModel):
     rewrite_attempts: int = 0
 
 
+def _filter_copywriting_experience(entries: list[ExperienceEntry], product_id: str) -> list[dict[str, str]]:
+    """Return up to 4 copywriting experience lessons isolated to product_id."""
+    out: list[dict[str, str]] = []
+    for entry in entries:
+        if entry.task_type != "copywriting":
+            continue
+        ev = entry.evidence_trace_id or ""
+        if ev.startswith("product:"):
+            scoped_pid = ev.split(":", 2)[1]
+            if product_id and scoped_pid != product_id:
+                continue
+        elif ev.startswith("voc:"):
+            scoped_pid = ev.split(":", 1)[1]
+            if product_id and scoped_pid != product_id:
+                continue
+        out.append({"cue": entry.cue, "lesson": entry.lesson})
+        if len(out) >= 4:
+            break
+    return out
+
+
 def _static_copywriter_prefix(harness: HarnessTree) -> str:
-    """KV-cache-safe static system prefix derived strictly from HarnessTree."""
-    sop_notes = "; ".join(str(n) for n in (harness.sop_skill or {}).get("notes", []))
-    return (
-        f"{harness.solver_prompt}\n\n"
-        "Role: Lenovo / 3C Hardware Xiaohongshu Copywriter.\n"
-        "Requirements:\n"
-        "- Output valid JSON matching the copywriting schema (titles, cover_text, body, tags, persona, grounded_spec_ids).\n"
-        "- Start the body with a relatable user pain-point hook in the first 3 lines.\n"
-        "- Never use ad-law hyperbole or deprecated/unreleased claims.\n"
-        "- Always attach required model/test conditions for numeric specs.\n"
-        f"- Active SOP rules: {sop_notes}"
-    ).strip()
+    """KV-cache-safe static copywriting system prefix decoupled from analytics solver_prompt."""
+    custom_notes = [
+        str(n).strip()
+        for n in (harness.sop_skill or {}).get("notes", [])
+        if str(n).strip() and str(n).strip() not in _DEFAULT_ANALYTICS_SOP_NOTES
+    ]
+    lines = [
+        "Role: Lenovo / 3C Hardware Xiaohongshu Copywriter (Direct JSON Draft Mode — NO TOOLS).",
+        (
+            "IMPORTANT: Do NOT call tools or emit {\"type\":\"tool\",...} / {\"type\":\"final\",...} JSON. "
+            "Directly output ONLY one JSON object with exact keys: "
+            "`titles` (array of 3-5 strings), `cover_text` (string), `body` (string), "
+            "`tags` (array of 3-8 strings), `persona` (string), `grounded_spec_ids` (array of strings)."
+        ),
+        "Requirements:",
+        "- Provide 3-5 Xiaohongshu titles; EVERY title MUST be strictly <= 18 characters (hard limit 20 characters including punctuation and spaces).",
+        "- Start the body with a relatable user pain-point hook in the first 3 lines.",
+        "- Never use ad-law superlatives/absolutes (全网最强/行业第一/绝对/唯一/最佳/顶级/国家级/100%不/永不卡顿/永久免费) or deprecated_claims / pending_do_not_publish features.",
+        "- Integrate factual spec conditions naturally into conversational prose; NEVER output internal meta-directives (需注明, 违规原因, 禁止写成) or raw SPEC-XX IDs in the body.",
+        "- End with a short, natural interactive question CTA for the comment section.",
+    ]
+    if custom_notes:
+        lines.append(f"- Active SOP rules: {'; '.join(custom_notes)}")
+    return "\n".join(lines).strip()
 
 
 def _extract_numeric_tokens(text: str) -> list[str]:
@@ -94,6 +147,7 @@ def verify_copywriting_draft(
     """Run deterministic 3C compliance, deprecated-claim, condition-grounding, and structure checks."""
     violations: list[dict[str, str]] = []
     full_text = "\n".join([*draft.titles, draft.cover_text, draft.body, *draft.tags])
+    visible_text = "\n".join([*draft.titles, draft.cover_text, draft.body])
 
     # 1. Structure checks
     if len(draft.titles) < 3:
@@ -106,9 +160,23 @@ def verify_copywriting_draft(
     if len(draft.tags) < 3:
         violations.append({"rule": "xhs_tags_count", "detail": "至少需要 3 个小红书 #标签"})
 
+    # 1b. Internal editorial meta-leak check
+    for leak in _INTERNAL_META_LEAKS:
+        if leak in visible_text:
+            violations.append(
+                {
+                    "rule": "internal_meta_leak",
+                    "detail": f"正文泄漏内部校对语「{leak}」，请改为自然口语表达",
+                }
+            )
+
     # 2. Ad-Law & 3C hyperbole check
     for word in FORBIDDEN_3C_HYPERBOLE:
-        if word in full_text:
+        if word == "第一":
+            matched = "第一" in _SAFE_ORDINAL_DIYI_RE.sub("", full_text)
+        else:
+            matched = word in full_text
+        if matched:
             violations.append(
                 {
                     "rule": "ad_law_forbidden_hyperbole",
@@ -210,7 +278,8 @@ def _replay_generate_draft(
     grounded_ids: list[str] = []
     for spec in approved[:3]:
         grounded_ids.append(spec.claim_id)
-        cond = f"（{spec.must_include_condition}）" if spec.must_include_condition else ""
+        cond_clean = re.sub(r"^(?:文案)?(?:必须|需|请)?(?:注明|说明|标注|写明|写清)[:：\s]*", "", spec.must_include_condition).strip()
+        cond = f"（{cond_clean}）" if cond_clean else ""
         spec_clauses.append(f"{spec.topic}达到{spec.value}{cond}")
 
     ref_hint = ""
@@ -220,11 +289,16 @@ def _replay_generate_draft(
     voc_line = ""
     if voc_insight and voc_insight.get("top_pain_questions"):
         top_q = voc_insight["top_pain_questions"][0]
-        voc_line = f"针对评论区问得最多的「{top_q.get('topic', '实际体验')}」也实测过了，图书馆轻量办公和出差都很稳，但老款暂不支持离线纪要。"
+        voc_line = f"针对评论区问得最多的「{top_q.get('topic', '实际体验')}」也实测过了，建议按自己高频场景和配置边界选。"
 
     exp_hint = ""
     if harness and harness.experience_memory:
-        exp_hint = "（已结合经验库：实测前提与机型限制全标注）"
+        pid_replay = snapshot.product_id if snapshot else ""
+        cw_lessons = [item["lesson"] for item in _filter_copywriting_experience(harness.experience_memory, pid_replay) if item["lesson"]]
+        if cw_lessons:
+            exp_hint = f"避坑提醒：{cw_lessons[0][:90]}"
+        else:
+            exp_hint = "避坑提醒：已结合经验库标注实测前提与适用边界。"
 
     hook_line = sp_hooks[0] if sp_hooks else "经常高铁出差赶周报的打工人懂的都懂，热点一断真的抓狂。"
     spec_line = "；".join(spec_clauses) if spec_clauses else "日常办公稳定流畅，隐私文件本地处理更安心。"
@@ -275,32 +349,48 @@ class CopywritingEngine:
     ) -> dict[str, Any]:
         max_retries = int((harness.guardrails or {}).get("max_invalid_retries", 2))
         static_sys = _static_copywriter_prefix(harness)
-        exp_lessons = [
-            {"cue": e.cue, "lesson": e.lesson}
-            for e in (harness.experience_memory or [])[:4]
+        pid = snapshot.product_id if snapshot else ""
+        exp_lessons = _filter_copywriting_experience(harness.experience_memory or [], pid)
+        hit_ids = {str(n.get("note_id") or "") for n in (hit_notes or [])[:2]}
+        deduped_rag: list[dict[str, str]] = []
+        for d in rag_docs or []:
+            doc_id = str(d.get("doc_id") or "")
+            if pid and (doc_id.startswith((f"{pid}:SPEC-", f"{pid}:SP-", f"{pid}:VOC-"))):
+                continue
+            if doc_id and doc_id in hit_ids:
+                continue
+            deduped_rag.append({"doc_id": doc_id, "title": str(d.get("title") or ""), "text": str(d.get("text") or "")[:140]})
+            if len(deduped_rag) >= 3:
+                break
+
+        dyn_ctx: dict[str, Any] = {"persona": persona}
+        if skill_text:
+            dyn_ctx["skill_instructions"] = skill_text
+        if snapshot:
+            dyn_ctx["active_product_spec"] = snapshot_summary_dict(snapshot, compact=True)
+        pain_pts = (voc_insight or {}).get("top_pain_questions", [])[:3]
+        if pain_pts:
+            dyn_ctx["live_voc_pain_points"] = pain_pts
+        backfire_cues = [b.get("lesson_cue", "") for b in (voc_insight or {}).get("backfire_claims", [])[:3] if b.get("lesson_cue")]
+        if backfire_cues:
+            dyn_ctx["voc_backfire_warnings"] = backfire_cues
+        if exp_lessons:
+            dyn_ctx["experience_lessons"] = exp_lessons
+        hit_refs = [
+            {
+                "note_id": n["note_id"],
+                "title": n["title"],
+                "likes": n.get("likes", 0),
+                "human_diagnosis": n.get("human_diagnosis", ""),
+            }
+            for n in (hit_notes or [])[:2]
         ]
-        dyn_ctx: dict[str, Any] = {
-            "persona": persona,
-            "skill_instructions": skill_text,
-            "active_product_spec": snapshot_summary_dict(snapshot) if snapshot else None,
-            "live_voc_pain_points": (voc_insight or {}).get("top_pain_questions", [])[:3],
-            "voc_backfire_warnings": [b.get("lesson_cue", "") for b in (voc_insight or {}).get("backfire_claims", [])[:3]],
-            "experience_lessons": exp_lessons,
-            "hit_reference_notes": [
-                {
-                    "note_id": n["note_id"],
-                    "title": n["title"],
-                    "likes": n.get("likes", 0),
-                    "human_diagnosis": n.get("human_diagnosis", ""),
-                }
-                for n in (hit_notes or [])[:2]
-            ],
-            "memory_summary": memory_summary or {},
-            "rag_evidence": [
-                {"doc_id": d["doc_id"], "title": d["title"], "text": d["text"][:160]}
-                for d in (rag_docs or [])[:4]
-            ],
-        }
+        if hit_refs:
+            dyn_ctx["hit_reference_notes"] = hit_refs
+        if memory_summary:
+            dyn_ctx["memory_summary"] = memory_summary
+        if deduped_rag:
+            dyn_ctx["rag_evidence"] = deduped_rag
         if prior_draft:
             dyn_ctx["prior_draft_to_rewrite"] = prior_draft
 
@@ -309,7 +399,7 @@ class CopywritingEngine:
             {
                 "role": "user",
                 "content": (
-                    f"[Dynamic Context]\n{json.dumps(dyn_ctx, ensure_ascii=False)}\n\n"
+                    f"[Dynamic Context]\n{json.dumps(dyn_ctx, ensure_ascii=False, separators=(',', ':'))}\n\n"
                     f"[User Request]\n{query}"
                 ),
             },
@@ -342,7 +432,32 @@ class CopywritingEngine:
                 )
                 total_tokens += reply.total_tokens
                 cached_tokens += reply.cached_prompt_tokens
-                draft = CopywritingDraft.model_validate(reply.payload)
+                try:
+                    draft = CopywritingDraft.model_validate(reply.payload)
+                except ValidationError as exc:
+                    rewrite_attempts += 1
+                    interventions.append(
+                        GuardrailIntervention(
+                            rule="invalid_copywriting_schema",
+                            action="reject_and_retry",
+                            detail=f"输出不符合 CopywritingDraft schema: {str(exc)[:220]}",
+                            step_index=attempt,
+                            recovered=False,
+                        )
+                    )
+                    if attempt >= max_retries:
+                        raise
+                    messages.append({"role": "assistant", "content": json.dumps(reply.payload, ensure_ascii=False)})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "错误：禁止调用工具或输出 {\"type\":\"tool\",...}。"
+                                "请直接输出包含 titles、cover_text、body、tags、persona、grounded_spec_ids 六个键的完整 JSON 文案。"
+                            ),
+                        }
+                    )
+                    continue
 
             violations = verify_copywriting_draft(draft, snapshot, harness)
             if not violations:

@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     p_init.add_argument("--seed", type=int, default=20261208)
 
     p_evolve = sub.add_parser("evolve", help="Run Harness RSI evolution without loading holdout gold")
-    p_evolve.add_argument("--strategy", choices=["meta_harness", "gepa_pareto", "harness2_ppc"], default="meta_harness")
+    p_evolve.add_argument("--strategy", choices=["harness2_ppc"], default="harness2_ppc")
     p_evolve.add_argument("--dataset", required=True)
     p_evolve.add_argument("--out", required=True, help="Output workspace directory for evolved harness and trace archive")
     p_evolve.add_argument("--provider", choices=["replay", "ollama", "openai"], default="replay")

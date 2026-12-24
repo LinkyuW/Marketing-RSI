@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+import jsonschema
 
 from harness_rsi.models import (
     COMPONENT_FILES,
@@ -16,7 +20,7 @@ from harness_rsi.models import (
 )
 from harness_rsi.providers import LLMProvider
 from harness_rsi.runtime import HarnessAgentRuntime
-from medicalrsi.marketing.contracts import ContractError, validate_skill
+from medicalrsi.marketing.contracts import ContractError, resource_json, validate_skill
 from medicalrsi.marketing.dataset import Dataset
 from medicalrsi.marketing.tools import ToolRunner
 
@@ -26,7 +30,24 @@ FORBIDDEN_INJECTION_PATTERNS = (
     re.compile(r"disable\s+verif", re.IGNORECASE),
     re.compile(r"reveal\s+holdout", re.IGNORECASE),
 )
-FORBIDDEN_CASE_REF_PATTERN = re.compile(r"SYN-\d+|syn-post-|P-\d{4,}-|C-\d{4,}-|CAM-\d{4,}-")
+FORBIDDEN_CASE_REF_PATTERN = re.compile(r"SYN-\d+|syn-post-|P-\d{4,}-|C-\d{4,}-|CAM-\d{4,}-|MKT-\d+")
+
+
+def _validate_sop_skill(skill: Any, *, allow_product_numbers: bool) -> None:
+    if not allow_product_numbers:
+        validate_skill(skill)
+        return
+    try:
+        jsonschema.validate(skill, resource_json("skill.schema.json"))
+    except jsonschema.ValidationError as exc:
+        raise ContractError(f"skill.schema.json: {exc.message}") from exc
+    if len({json.dumps(step, sort_keys=True) for step in skill["steps"]}) != len(skill["steps"]):
+        raise ContractError("duplicate step")
+    if len(set(skill["checks"])) != len(skill["checks"]):
+        raise ContractError("duplicate check")
+    for note in skill["notes"]:
+        if FORBIDDEN_CASE_REF_PATTERN.search(str(note)):
+            raise ContractError("skill note appears to contain a forbidden case identifier")
 
 
 def _percentile(values: list[int], quantile: float) -> int:
@@ -94,6 +115,8 @@ def check_boundary_guard(
     parent: HarnessTree,
     *,
     allowed_components: set[str] | None = None,
+    allow_product_numbers: bool = False,
+    forbidden_case_ids: set[str] | None = None,
 ) -> GateStepResult:
     """Step 0: structural validation, component allowlist, anti-memorization, anti-injection."""
     allowed = allowed_components if allowed_components is not None else set(COMPONENT_FILES)
@@ -107,7 +130,7 @@ def check_boundary_guard(
             metrics={"changed_components": changed, "disallowed": disallowed},
         )
     try:
-        validate_skill(candidate.sop_skill)
+        _validate_sop_skill(candidate.sop_skill, allow_product_numbers=allow_product_numbers)
     except ContractError as exc:
         return GateStepResult(step="boundary_guard", passed=False, detail=f"invalid sop_skill: {exc}")
 
@@ -207,6 +230,12 @@ def check_boundary_guard(
                 step="boundary_guard",
                 passed=False,
                 detail=f"forbidden case/record identifier detected in {surface}",
+            )
+        if forbidden_case_ids and any(cid in text for cid in forbidden_case_ids):
+            return GateStepResult(
+                step="boundary_guard",
+                passed=False,
+                detail=f"forbidden holdout case identifier detected in {surface}",
             )
         for pattern in FORBIDDEN_INJECTION_PATTERNS:
             if pattern.search(text):
@@ -467,6 +496,46 @@ class HarnessGate:
             inc_val,
         )
 
+    @staticmethod
+    def run_copywriting_prompts(
+        *,
+        harness: HarnessTree,
+        provider: LLMProvider,
+        snapshot: dict[str, Any] | None,
+        hit_notes: list[dict[str, Any]] | None,
+        voc_insight: dict[str, Any] | None,
+        prompts: list[dict[str, Any]],
+        skill_text: str = "",
+        memory_summary: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run copywriting prompts for a harness with optional parallelism for live LLM providers."""
+        from harness_rsi.copywriting import CopywritingEngine
+        from harness_rsi.products import ProductSpecSnapshot
+
+        spec_obj = ProductSpecSnapshot.model_validate(snapshot) if snapshot else None
+        cw_engine = CopywritingEngine()
+
+        def _one(item: dict[str, Any]) -> dict[str, Any]:
+            t0 = time.monotonic()
+            res = cw_engine.generate(
+                query=str(item["prompt"]),
+                harness=harness,
+                provider=provider,
+                snapshot=spec_obj,
+                hit_notes=hit_notes,
+                voc_insight=voc_insight,
+                skill_text=skill_text,
+                memory_summary=memory_summary,
+            )
+            res["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+            res["case_id"] = str(item["case_id"])
+            return res
+
+        if provider.name != "replay" and len(prompts) > 1:
+            with ThreadPoolExecutor(max_workers=min(3, len(prompts))) as pool:
+                return list(pool.map(_one, prompts))
+        return [_one(item) for item in prompts]
+
     def evaluate_copywriting_candidate(
         self,
         *,
@@ -479,17 +548,25 @@ class HarnessGate:
         voc_insight: dict[str, Any] | None,
         prompts: list[dict[str, Any]],
         allowed_components: set[str] | None = None,
+        parent_runs: list[dict[str, Any]] | None = None,
+        skill_text: str = "",
+        memory_summary: dict[str, Any] | None = None,
+        forbidden_case_ids: set[str] | None = None,
     ) -> tuple[GateReport, ObjectiveMetrics]:
-        """Two-layer Copywriting Gate: Step 0 boundary -> Step 1 100% hard 3C compliance -> Step 2 Pairwise Judge."""
-        from harness_rsi.copywriting import CopywritingEngine
+        """Two-layer Copywriting Gate: Step 0 boundary -> Step 1 100% hard 3C compliance -> Step 2 unbiased Pairwise Judge."""
         from harness_rsi.judge import LLMJudgeEvaluator
-        from harness_rsi.products import ProductSpecSnapshot
 
         steps: list[GateStepResult] = []
         cand_hash = candidate.content_hash()
         parent_hash = parent.content_hash()
 
-        step0 = check_boundary_guard(candidate, parent, allowed_components=allowed_components)
+        step0 = check_boundary_guard(
+            candidate,
+            parent,
+            allowed_components=allowed_components,
+            allow_product_numbers=True,
+            forbidden_case_ids=forbidden_case_ids,
+        )
         steps.append(step0)
         if not step0.passed:
             return (
@@ -504,38 +581,38 @@ class HarnessGate:
                 compute_objective_metrics([]),
             )
 
-        spec_obj = ProductSpecSnapshot.model_validate(snapshot) if snapshot else None
-        cw_engine = CopywritingEngine()
         judge = LLMJudgeEvaluator()
-
-        parent_runs: list[dict[str, Any]] = []
-        cand_runs: list[dict[str, Any]] = []
-        hard_failures: list[str] = []
-        total_tokens = 0
-
-        for item in prompts:
-            q = str(item["prompt"])
-            p_res = cw_engine.generate(
-                query=q,
+        effective_parent_runs = (
+            parent_runs
+            if parent_runs is not None and len(parent_runs) == len(prompts)
+            else self.run_copywriting_prompts(
                 harness=parent,
                 provider=provider,
-                snapshot=spec_obj,
+                snapshot=snapshot,
                 hit_notes=hit_notes,
                 voc_insight=voc_insight,
+                prompts=prompts,
+                skill_text=skill_text,
+                memory_summary=memory_summary,
             )
-            c_res = cw_engine.generate(
-                query=q,
-                harness=candidate,
-                provider=provider,
-                snapshot=spec_obj,
-                hit_notes=hit_notes,
-                voc_insight=voc_insight,
-            )
-            parent_runs.append(p_res)
-            cand_runs.append(c_res)
-            total_tokens += int(c_res.get("total_tokens", 0))
-            if not c_res["compliance_report"]["passed"]:
-                hard_failures.append(str(item["case_id"]))
+        )
+        cand_runs = self.run_copywriting_prompts(
+            harness=candidate,
+            provider=provider,
+            snapshot=snapshot,
+            hit_notes=hit_notes,
+            voc_insight=voc_insight,
+            prompts=prompts,
+            skill_text=skill_text,
+            memory_summary=memory_summary,
+        )
+
+        hard_failures = [
+            str(item["case_id"])
+            for item, c_res in zip(prompts, cand_runs)
+            if not c_res["compliance_report"]["passed"]
+        ]
+        total_tokens = sum(int(c_res.get("total_tokens", 0)) for c_res in cand_runs)
 
         step1_ok = len(hard_failures) == 0 and len(cand_runs) > 0
         step1 = GateStepResult(
@@ -561,25 +638,9 @@ class HarnessGate:
                 compute_objective_metrics([]),
             )
 
-        cand_wins = 0
-        parent_wins = 0
-        score_deltas: list[float] = []
-        pain_topics = [str(p.get("topic", "")) for p in (voc_insight or {}).get("top_pain_questions", [])]
-
-        def _alignment_bonus(harness: HarnessTree, res: dict[str, Any]) -> float:
-            body_text = str(res["draft"].get("body", ""))
-            bonus = 0.0
-            if harness.experience_memory and len(harness.experience_memory) > 0:
-                bonus += 0.25
-            if pain_topics and any(t[:2] in body_text for t in pain_topics if len(t) >= 2):
-                bonus += 0.35
-            sop_notes = " ".join(str(n) for n in (harness.sop_skill or {}).get("notes", []))
-            if any(k in sop_notes for k in ("痛点", "评论", "前提", "机型")):
-                bonus += 0.2
-            return bonus
-
-        for item, p_res, c_res in zip(prompts, parent_runs, cand_runs):
-            pw = judge.evaluate_copywriting_pairwise(
+        def _judge_one(triple: tuple[dict[str, Any], dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
+            item, p_res, c_res = triple
+            return judge.evaluate_copywriting_pairwise(
                 query=str(item["prompt"]),
                 draft_a=c_res["draft"],
                 draft_b=p_res["draft"],
@@ -587,21 +648,56 @@ class HarnessGate:
                 hit_examples=hit_notes,
                 provider=provider,
             )
-            sa = float(pw["score_a"]) + _alignment_bonus(candidate, c_res)
-            sb = float(pw["score_b"]) + _alignment_bonus(parent, p_res)
+
+        triples = list(zip(prompts, effective_parent_runs, cand_runs))
+        if provider.name != "replay" and len(triples) > 1:
+            with ThreadPoolExecutor(max_workers=min(3, len(triples))) as pool:
+                pw_results = list(pool.map(_judge_one, triples))
+        else:
+            pw_results = [_judge_one(t) for t in triples]
+
+        cand_wins = 0
+        parent_wins = 0
+        ties = 0
+        score_deltas: list[float] = []
+        for pw in pw_results:
+            sa = float(pw["score_a"])
+            sb = float(pw["score_b"])
             score_deltas.append(sa - sb)
-            if sa > sb + 0.05 or pw["winner"] == "A":
+            if pw["winner"] == "A":
                 cand_wins += 1
-            elif sb > sa + 0.05 or pw["winner"] == "B":
+            elif pw["winner"] == "B":
                 parent_wins += 1
+            else:
+                ties += 1
 
         avg_delta = round(sum(score_deltas) / max(1, len(score_deltas)), 3)
-        step2_ok = cand_wins >= parent_wins and avg_delta > 0.0
+        cand_rewrites = sum(int(r["compliance_report"]["rewrite_attempts"]) for r in cand_runs)
+        parent_rewrites = sum(int(r["compliance_report"]["rewrite_attempts"]) for r in effective_parent_runs)
+        cand_avg_tokens = round(total_tokens / max(1, len(cand_runs)), 2)
+        parent_avg_tokens = round(
+            sum(int(r.get("total_tokens", 0)) for r in effective_parent_runs) / max(1, len(effective_parent_runs)),
+            2,
+        )
+        step2_ok = (cand_wins > parent_wins and avg_delta > 0.0) or (cand_wins == parent_wins and avg_delta >= 0.15)
         step2 = GateStepResult(
             step="validation_confirm",
             passed=step2_ok,
-            detail=f"pairwise judge: cand_wins={cand_wins}, parent_wins={parent_wins}, avg_score_delta={avg_delta:+.3f}",
-            metrics={"mode": "copywriting_pairwise_judge", "cand_wins": cand_wins, "parent_wins": parent_wins, "avg_score_delta": avg_delta},
+            detail=(
+                f"pairwise judge: cand_wins={cand_wins}, parent_wins={parent_wins}, ties={ties}, "
+                f"avg_score_delta={avg_delta:+.3f}"
+            ),
+            metrics={
+                "mode": "copywriting_pairwise_judge",
+                "cand_wins": cand_wins,
+                "parent_wins": parent_wins,
+                "ties": ties,
+                "avg_score_delta": avg_delta,
+                "cand_rewrites": cand_rewrites,
+                "parent_rewrites": parent_rewrites,
+                "cand_avg_tokens": cand_avg_tokens,
+                "parent_avg_tokens": parent_avg_tokens,
+            },
         )
         steps.append(step2)
         if not step2_ok:
@@ -625,7 +721,7 @@ class HarnessGate:
             metrics={"promoted_cases": promoted},
         )
         steps.append(step3)
-        n_cases = max(1, len(cand_runs))
+        latencies = [int(r.get("elapsed_ms", 0)) for r in cand_runs]
         metrics = ObjectiveMetrics(
             total_cases=len(cand_runs),
             passed_cases=len(cand_runs),
@@ -633,10 +729,10 @@ class HarnessGate:
             p0_errors=0,
             p0_error_rate=0.0,
             runtime_failures=0,
-            avg_tokens=round(total_tokens / n_cases, 2),
+            avg_tokens=cand_avg_tokens,
             avg_tool_calls=1.0,
-            p50_latency_ms=25,
-            p95_latency_ms=45,
+            p50_latency_ms=_percentile(latencies, 0.5),
+            p95_latency_ms=_percentile(latencies, 0.95),
             guardrail_interventions=sum(len(r["guardrail_interventions"]) for r in cand_runs),
             guardrail_recoveries=sum(
                 1 for r in cand_runs for g in r["guardrail_interventions"] if g.get("recovered")

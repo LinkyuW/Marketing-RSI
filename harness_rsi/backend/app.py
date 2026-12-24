@@ -219,7 +219,7 @@ class FeedbackReviewRequest(BaseModel):
 class EvolutionJobCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    strategy: Literal["meta_harness", "gepa_pareto", "harness2_ppc", "copywriting_evo"] = "meta_harness"
+    strategy: Literal["harness2_ppc", "copywriting_evo"] = "harness2_ppc"
     provider_name: Literal["replay", "ollama", "openai"] | None = None
     base_version_id: str | None = None
     rounds: int = Field(default=1, ge=1, le=5)
